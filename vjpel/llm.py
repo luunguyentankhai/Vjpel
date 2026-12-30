@@ -1,13 +1,15 @@
-"""Gateway client: model names, shared rate limit, retries."""
+"""Gateway client: model rotation, shared rate limit, retries."""
 
 import asyncio
 import time
-from collections import deque
+from collections import defaultdict, deque
 from typing import Any
 
 import openai
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion
+
+from vjpel.config import Config
 
 MINUTE = 60.0
 
@@ -38,56 +40,61 @@ class RateLimiter:
 
 
 class LLM:
-    # The team key allows 20 requests/minute over all models.
-    # ponytail: counts requests only; the 200k tokens/minute limit is handled by waiting on 429.
-    limiter = RateLimiter(per_minute=20)
+    """Uses all models of the gateway, because each one has its own tokens/minute limit. A task keeps its model until
+    that one fails: a new model at every step rewrites the work of the one before."""
 
-    def __init__(self, base_url: str, api_key: str, model_names: str, timeout: float = 120, max_retries: int = 4) -> None:
-        # Look models up by short name ("v-swift"), never by position: the order can change in round 2.
-        self.models = {name.strip().split("/")[-1]: name.strip() for name in model_names.split(",") if name.strip()}
-        self.timeout = timeout
-        self.max_retries = max_retries
+    # Shared by all tasks of this process, because the limits belong to the team key.
+    limiter = RateLimiter(Config.requests_per_minute)
+    # When each model may be asked again after an error.
+    ready_at: defaultdict[str, float] = defaultdict(float)
+
+    def __init__(self, base_url: str, api_key: str, model_names: str, config: Config, preferred: str = "") -> None:
+        """`model_names` is comma-separated, any number of models in any order. `preferred` is used whenever it is
+        ready, with or without the part before the slash."""
+        self.models = [name.strip() for name in model_names.split(",") if name.strip()]
+        self.model = self.models[0]
+        self.preferred = next((m for m in self.models if preferred in (m, m.split("/")[-1])), None)
+        self.config = config
+        self.answered = False
         self.client = AsyncOpenAI(base_url=base_url, api_key=api_key, max_retries=0)
 
-    async def chat(
-        self,
-        model: str,
-        messages: list[dict[str, Any]],
-        deadline: float,
-        *,
-        thinking: bool = False,
-        **params: Any,
-    ) -> ChatCompletion:
-        """Call one model. `deadline` is a time.monotonic() value. Gateway errors that survive the retries are
-        raised unchanged, because track2 reruns a task only when it sees the original openai class names."""
-        # Rotate across available models on 429 before sleeping a full window.
-        fallback_order = [model] + [m for m in ("v-swift", "v-pro", "v-flash") if m in self.models and m != model]
+    def next_model(self) -> str:
+        """The current model, or the one that is ready first while the current one rests."""
+        if self.preferred and self.ready_at[self.preferred] <= time.monotonic():
+            self.model = self.preferred
+        if self.ready_at[self.model] > time.monotonic():
+            self.model = min(self.models, key=lambda name: self.ready_at[name])
+        return self.model
 
-        for attempt in range(self.max_retries + 1):
+    async def chat(self, messages: list[dict[str, Any]], deadline: float, **params: Any) -> ChatCompletion:
+        """Ask the current model. `deadline` is a time.monotonic() value. Gateway errors that survive the
+        retries are raised unchanged, because track2 reruns a task only when it sees the original openai class names."""
+        retries = self.config.max_retries * len(self.models)
+        while True:
             await self.limiter.acquire(deadline)
-            remaining = deadline - time.monotonic()
-            if remaining < 10:
+            now = time.monotonic()
+            model = self.next_model()
+            start = max(now, self.ready_at[model])
+            if deadline - start < 10:
                 raise DeadlineReached
-            chosen = fallback_order[attempt % len(fallback_order)]
-            call_params = dict(params)
-            if thinking and chosen == "v-pro":
-                call_params["reasoning_effort"] = "medium"
-            elif thinking:
-                call_params["extra_body"] = {"chat_template_kwargs": {"enable_thinking": True}}
+            await asyncio.sleep(start - now)
             try:
-                return await self.client.chat.completions.create(
-                    model=self.models[chosen], messages=messages, timeout=min(self.timeout, remaining), **call_params
+                response = await self.client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    timeout=min(self.config.request_timeout, deadline - start),
+                    extra_body=self.config.model_params.get(model.split("/")[-1]),
+                    **params,
                 )
+                self.answered = True
+                return response
             except (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError) as error:
-                if isinstance(error, openai.RateLimitError):
-                    wait = 2 if attempt + 1 < len(fallback_order) else 30
-                else:
-                    wait = 5
-                if time.monotonic() + wait > deadline:
-                    if isinstance(error, openai.APITimeoutError):
+                self.ready_at[model] = time.monotonic() + self.config.model_cooldown
+                if self.ready_at[self.next_model()] + 10 > deadline:
+                    # A gateway error makes track2 start the task again, which would throw away the work done so far.
+                    if self.answered or isinstance(error, openai.APITimeoutError):
                         raise DeadlineReached from error
                     raise
-                if attempt == self.max_retries:
+                if retries == 0:
                     raise
-                await asyncio.sleep(wait)
-        raise AssertionError("unreachable")
+                retries -= 1
