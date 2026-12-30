@@ -11,6 +11,7 @@ Model do BTC cấp, như nhau cho mọi đội; thứ được chấm là harnes
 | `track2.json` | Cấu hình chuẩn: định dạng gọi model, môi trường chạy. Không sửa file này |
 | `tasks/public/` | Task của vòng public. Không có bộ chấm, nên không tự xem điểm được |
 | `tasks/examples/` | Task ví dụ, có bộ chấm và lời giải mẫu, để tự xem điểm trên máy mình |
+| `Makefile` | Lệnh tắt cho `track2`, do đội thêm |
 | `RELEASE`, `CHECKSUMS.json`, `IMAGES.txt` | Tên bản phát hành, checksum từng task, danh sách image nền; `track2` dùng, không sửa |
 
 ## Bắt đầu
@@ -63,6 +64,33 @@ Model do BTC cấp, như nhau cho mọi đội; thứ được chấm là harnes
    ```
 
 `track2 run` chạy được cả task public, nhưng task public không có bộ chấm nên lượt chạy không có điểm.
+
+## Lệnh tắt với make
+
+`Makefile` gom các lệnh hay dùng, không cần activate `.venv` trước. Gõ `make` để xem danh sách.
+Chưa có `make`: Arch `sudo pacman -S make`, Ubuntu (WSL) `sudo apt install make`, macOS `xcode-select --install`.
+
+| Lệnh | Việc làm | Tốn token |
+|---|---|---|
+| `make setup` | Cài `track2` vào `.venv` theo đúng `uv.lock` | Không |
+| `make doctor` | Kiểm tra Docker, image, gateway và model | Không |
+| `make tasks` | Xem tên các task ví dụ | Không |
+| `make oracle` | Chạy lời giải mẫu trên một task | Không |
+| `make terminus` | Chạy agent có sẵn `terminus-2` trên một task | Có |
+| `make run` | Chạy harness của đội trên một task | Có |
+| `make examples` | Chạy harness trên mọi task ví dụ | Có |
+| `make batch ID=b0001` | Chạy chính thức mọi task public | Nhiều |
+| `make resume ID=b0001` | Chạy tiếp batch bị đứt | Có |
+| `make pack ID=b0001` | Đóng gói `batch_b0001.zip` để nộp | Không |
+
+Đổi task (`TASK`), harness (`AGENT`) hoặc số lượt chạy song song (`N`, mặc định 2, dùng cho `examples` và `batch`):
+
+```bash
+make run TASK=d2.tra-nhieu-ma.s0004 AGENT=goi_cua_doi.agent:LopAgent
+make batch ID=b0001 AGENT=goi_cua_doi.agent:LopAgent N=4
+```
+
+Để khỏi gõ `AGENT` mỗi lần, sửa giá trị mặc định ở đầu `Makefile` (hiện là `my_agent.agent:MyAgent`, đội cần tự viết lớp này).
 
 ## Cài Docker và uv theo hệ điều hành
 
