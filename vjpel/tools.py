@@ -8,6 +8,13 @@ from typing import Any
 
 from harbor.environments.base import BaseEnvironment
 
+from vjpel.computer_use.desktop import (
+    action_gui,
+    action_x11,
+    screenshot_gui,
+    screenshot_x11,
+)
+
 
 @dataclass
 class ToolResult:
@@ -34,6 +41,13 @@ def schema(name: str, description: str, **params: str) -> dict[str, Any]:
 
 SCHEMAS = [
     schema("run_shell", "Chạy một lệnh bash trong container của bài thi.", command="lệnh bash"),
+    schema("computer_screenshot", "Chụp ảnh desktop hiện tại."),
+    schema(
+        "computer_action",
+        "Thực hiện một action UI. action là JSON object dạng chuỗi, ví dụ "
+        '\'{"action":"click","x":100,"y":200}\'.',
+        action="JSON action cần thực hiện",
+    ),
     schema(
         "view_image",
         "Xem một file ảnh trong container. PDF scan: đổi sang ảnh bằng pdftoppm trước.",
@@ -52,11 +66,21 @@ def clip(text: str, limit: int) -> str:
 
 
 class Toolbox:
-    def __init__(self, environment: BaseEnvironment, deadline: float, shell_timeout: int, max_output: int) -> None:
+    def __init__(
+        self,
+        environment: BaseEnvironment,
+        deadline: float,
+        shell_timeout: int,
+        max_output: int,
+        desktop_backend: str | None = None,
+    ) -> None:
         self.environment = environment
         self.deadline = deadline
         self.shell_timeout = shell_timeout
         self.max_output = max_output
+        if desktop_backend not in {None, "x11", "gui"}:
+            raise ValueError(f"Desktop backend không hỗ trợ: {desktop_backend!r}")
+        self.desktop_backend = desktop_backend
         self.handlers = {"run_shell": self.run_shell, "view_image": self.view_image, "finish": self.finish}
 
     async def call(self, name: str, arguments: str) -> ToolResult:

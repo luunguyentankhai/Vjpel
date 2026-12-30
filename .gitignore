@@ -16,3 +16,6 @@ api-keys.json
 # Run outputs
 jobs/
 batch_*.zip
+
+# Docs
+docs/
