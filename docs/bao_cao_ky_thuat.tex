@@ -1,0 +1,178 @@
+% Technical report, round 2. Hard limit: 5 pages.
+% Build from the repo root:
+%   latexmk -pdf -auxdir=/tmp/report-aux -outdir=docs docs/bao_cao_ky_thuat.tex
+% The PDF must keep the name bao_cao_ky_thuat.pdf.
+% Replace every \todo{...} (printed in red) before submitting. Never put an API key here.
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T5]{fontenc} % T5 covers English and Vietnamese names
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\usepackage[hidelinks]{hyperref}
+
+\setlist{nosep}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{\vspace{-1.5cm}Technical Report: The Vjpel Harness\\
+  \large VNPT AI Hackathon 2026, Track 2: The Builder, Round 2}
+\author{\todo{team name}}
+\date{\todo{submission date}}
+
+\begin{document}
+\maketitle
+
+\section{Team Information}
+
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+  \toprule
+  Team name        & \todo{team name} \\
+  Registered email & \todo{email of the portal account} \\
+  \bottomrule
+\end{tabularx}
+
+\medskip
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+  \toprule
+  Member & Responsibility \\
+  \midrule
+  \todo{full name} & \todo{e.g. deployment and code review} \\
+  \todo{full name} & \todo{responsibility} \\
+  \todo{full name} & \todo{responsibility} \\
+  \bottomrule
+\end{tabularx}
+
+\section{Harness Overview}
+
+\subsection{Architecture}
+
+The harness is a single agent loop built on the Harbor \code{BaseAgent} class. The entry point is
+\code{vjpel.agent:VjpelAgent}.
+
+\begin{center}
+\begin{tikzpicture}[
+    box/.style={draw, rounded corners, align=center, minimum height=1.1cm, minimum width=3.1cm, font=\small},
+    every edge/.style={draw, ->, thick}, node distance=1.9cm]
+  \node[box] (agent) {Agent loop\\\code{agent.py}};
+  \node[box, left=of agent] (llm) {Gateway client\\\code{llm.py}};
+  \node[box, right=of agent] (tools) {Toolbox\\\code{tools.py}};
+  \node[box, below=0.8cm of llm] (gateway) {Organizer gateway};
+  \node[box, below=0.8cm of tools] (task) {Task container};
+  \node[box, below=0.8cm of agent] (log) {\code{trajectory.json}};
+  \path (agent) edge[<->] (llm) (agent) edge[<->] (tools) (agent) edge (log)
+        (llm) edge[<->] (gateway) (tools) edge[<->] (task);
+\end{tikzpicture}
+\end{center}
+
+\subsection{Processing Flow of One Task}
+
+\begin{enumerate}
+  \item The agent sends the system prompt and the task instruction to the model.
+  \item The model must answer with at least one tool call (\code{tool\_choice="required"}).
+  \item The toolbox runs each call in the task container. Errors are returned to the model as text, so it can
+        correct itself.
+  \item The step is saved to \code{trajectory.json}, and the tool results are added to the conversation.
+  \item The loop ends when the model calls \code{finish}, after 40 steps, or when the 540-second time budget
+        is used up.
+\end{enumerate}
+
+\subsection{Use of the Models}
+
+% Keep this table in sync with vjpel/config.py.
+\begin{tabularx}{\linewidth}{@{}llX@{}}
+  \toprule
+  Model & Used & Purpose \\
+  \midrule
+  \code{v-swift} & Yes & Main model for every step (temperature 0.2, thinking off, at most 8192 output tokens) \\
+  \code{v-flash} & No & \todo{update if the final version uses it} \\
+  \code{v-pro}   & No & \todo{update if the final version uses it} \\
+  \bottomrule
+\end{tabularx}
+
+Models are selected by name from \code{VNPTAI\_MODELS}, never by position, so the different model order in
+round 2 has no effect. \todo{why the team chose this model, with measured evidence}
+
+\subsection{Interaction with the Task Environment}
+
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+  \toprule
+  Channel & How the harness handles it \\
+  \midrule
+  Command line & \code{run\_shell} runs one bash command, limited to 90 seconds. Output above 12,000 characters
+                 keeps only its head and tail. \\
+  Files        & Read and written with shell commands and Python inside the task container. Scanned PDFs are
+                 converted to images first. \\
+  Screen       & \code{view\_image} returns an image to the model, scaled down to fit 1600$\times$1600 pixels.
+                 \todo{how screenshots, mouse and keyboard are driven in GUI tasks} \\
+  \bottomrule
+\end{tabularx}
+
+\subsection{Limits and Error Handling}
+
+\begin{itemize}
+  \item \textbf{Rate limit:} a sliding window allows at most 20 requests per minute.
+  \item \textbf{Gateway errors:} rate-limit (429), connection and server (5xx) errors are retried up to 4 times
+        while time remains.
+  \item \textbf{Context size:} only the 3 newest images are kept, and old tool outputs are dropped above 90,000
+        characters. If the gateway rejects a request, the history limit is halved and the call is repeated.
+\end{itemize}
+
+\section{External Components}
+
+\begin{tabularx}{\linewidth}{@{}lllX@{}}
+  \toprule
+  Component & Version & License & Use \\
+  \midrule
+  Harbor & 0.27.0 & Apache-2.0 & Agent base class, task environment, model connection declaration of its
+                                 \code{Terminus2} agent \\
+  OpenAI Python SDK & 3.76.1 & Apache-2.0 & HTTP client for the organizer gateway only \\
+  \todo{other} & \todo{version} & \todo{license} & \todo{use, or delete this row} \\
+  \bottomrule
+\end{tabularx}
+
+\textbf{Developed by the team:} the agent loop, system prompt, tools, history trimming, rate limiter and retry
+logic in the \code{vjpel/} package. \todo{confirm, and credit any other source}
+
+\section{Round 1 Results}
+
+% Use measured numbers only.
+\begin{tabularx}{\linewidth}{@{}Xl@{}}
+  \toprule
+  Metric & Value \\
+  \midrule
+  Public score (portal) & \todo{score} \\
+  Tasks passed          & \todo{passed / total} \\
+  Batch ID              & \todo{batch id} \\
+  \bottomrule
+\end{tabularx}
+
+\textbf{Observations:} \todo{which task types work well, which fail, and why}
+
+\section{Commitment}
+
+The team commits that:
+
+\begin{itemize}
+  \item the harness uses only the 3 models provided by the organizers, through the organizers' gateway;
+  \item no other AI service or model is used;
+  \item no answers are hard-coded;
+  \item GUI tasks are solved only through the screen (screenshots, mouse and keyboard).
+\end{itemize}
+
+\vspace{0.5cm}
+\hfill
+\begin{tabular}{c}
+  Team representative \\[1.2cm]
+  \todo{full name}
+\end{tabular}
+
+\end{document}
