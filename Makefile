@@ -1,10 +1,10 @@
 TRACK2 := .venv/bin/track2
 TASK   ?= d1.tra-cuu-doanh-so.s0001
-AGENT  ?= my_agent.agent:MyAgent
+AGENT  ?= vjpel.agent:VjpelAgent
 N      ?= 2
 
 .DEFAULT_GOAL := help
-.PHONY: help setup doctor tasks oracle terminus run examples batch resume pack need-id
+.PHONY: help setup check doctor tasks oracle terminus run examples batch resume pack need-id
 
 help: ## Show this help
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / {printf "  make %-10s %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -13,6 +13,9 @@ help: ## Show this help
 
 setup: ## Install track2 into .venv
 	uv sync --locked
+
+check: ## Check the harness offline with a fake model (no tokens)
+	.venv/bin/python -m vjpel.selfcheck
 
 doctor: ## Check Docker, images, gateway and models
 	$(TRACK2) doctor
