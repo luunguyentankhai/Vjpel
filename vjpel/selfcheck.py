@@ -4,16 +4,19 @@ import asyncio
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from harbor.environments.base import ExecResult
 from harbor.models.agent.context import AgentContext
 from openai.types.chat import ChatCompletion
 
 from vjpel.agent import VjpelAgent, trim_history
+from vjpel.computer_use.desktop import action_gui, detect_desktop_backend
 from vjpel.llm import LLM
+from vjpel.tools import Toolbox
 
 
 def reply(step: int, *calls: tuple[str, str]) -> ChatCompletion:
@@ -82,7 +85,77 @@ def check_trim() -> None:
     assert sum(isinstance(m["content"], list) for m in messages) == 1
 
 
+async def check_computer_tools() -> None:
+    assert detect_desktop_backend("Use DISPLAY=:99 with xdotool") == "x11"
+    assert detect_desktop_backend("Call http://gui.local:8000/v1/screenshot") == "gui"
+    assert detect_desktop_backend("A regular file task") is None
+
+    environment = FakeEnvironment()
+    action = {"action": "click", "x": 12, "y": 34}
+    for backend in ("x11", "gui"):
+        screenshot = AsyncMock(return_value=f"data:image/png;base64,{backend}")
+        perform_action = AsyncMock(return_value=f"action ran on {backend}")
+        with (
+            patch("vjpel.tools.screenshot_x11", new=screenshot if backend == "x11" else AsyncMock()),
+            patch("vjpel.tools.screenshot_gui", new=screenshot if backend == "gui" else AsyncMock()),
+            patch("vjpel.tools.action_x11", new=perform_action if backend == "x11" else AsyncMock()),
+            patch("vjpel.tools.action_gui", new=perform_action if backend == "gui" else AsyncMock()),
+        ):
+            toolbox = Toolbox(environment, time.monotonic() + 30, 10, 1000, desktop_backend=backend)
+            for screenshot_arguments in (
+                "{}",
+                '{"action":"screenshot"}',
+                '{"action":"{\\"action\\":\\"screenshot\\"}"}',
+                '{"action":"Please take a screenshot now"}',
+                '{"x":12,"y":34}',
+            ):
+                image_result = await toolbox.call("computer_screenshot", screenshot_arguments)
+                assert image_result.image_url == f"data:image/png;base64,{backend}"
+
+            action_results = [
+                await toolbox.call("computer_action", json.dumps({"action": json.dumps(action)})),
+                await toolbox.call("computer_action", json.dumps(action)),
+                await toolbox.call("computer_action", json.dumps({"action": "click", "x": 12, "y": 34})),
+                await toolbox.call("computer_action", json.dumps({"x": 12, "y": 34})),
+            ]
+
+        assert all(result.text == f"action ran on {backend}" for result in action_results)
+        assert screenshot.await_count == 5
+        assert perform_action.await_count == 4
+        assert perform_action.await_args.args[1] == action
+
+    invalid_screenshot = await Toolbox(
+        environment, time.monotonic() + 30, 10, 1000, desktop_backend="x11"
+    ).call("computer_screenshot", '{"action":"click"}')
+    assert "chỉ chụp màn hình" in invalid_screenshot.text
+
+    invalid_screenshot_coordinates = await Toolbox(
+        environment, time.monotonic() + 30, 10, 1000, desktop_backend="x11"
+    ).call("computer_screenshot", '{"x":"left","y":20}')
+    assert "không dùng tọa độ x" in invalid_screenshot_coordinates.text
+
+    invalid_action_name = await Toolbox(
+        environment, time.monotonic() + 30, 10, 1000, desktop_backend="x11"
+    ).call("computer_action", '{"action":"hover","x":12,"y":34}')
+    assert "action không hỗ trợ" in invalid_action_name.text
+
+    no_desktop = Toolbox(environment, time.monotonic() + 30, 10, 1000)
+    assert "không khai báo desktop backend" in (await no_desktop.computer_screenshot()).text
+    assert "không khai báo desktop backend" in (
+        await no_desktop.computer_action(json.dumps(action))
+    ).text
+    invalid_json = await Toolbox(
+        environment, time.monotonic() + 30, 10, 1000, desktop_backend="x11"
+    ).call("computer_action", '{"action":')
+    assert "JSONDecodeError" in invalid_json.text
+
+    with patch("vjpel.computer_use.desktop._gui_request", new=AsyncMock(return_value="ok")) as request:
+        await action_gui(environment, action, 10)
+    assert request.await_args.args[1:] == ("POST", "/v1/action", 10, {"type": "click", "x": 12, "y": 34})
+
+
 if __name__ == "__main__":
     check_trim()
     asyncio.run(check_loop())
+    asyncio.run(check_computer_tools())
     print("OK")

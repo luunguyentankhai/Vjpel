@@ -81,7 +81,13 @@ class Toolbox:
         if desktop_backend not in {None, "x11", "gui"}:
             raise ValueError(f"Desktop backend không hỗ trợ: {desktop_backend!r}")
         self.desktop_backend = desktop_backend
-        self.handlers = {"run_shell": self.run_shell, "view_image": self.view_image, "finish": self.finish}
+        self.handlers = {
+            "run_shell": self.run_shell,
+            "view_image": self.view_image,
+            "computer_screenshot": self.computer_screenshot,
+            "computer_action": self.computer_action,
+            "finish": self.finish,
+        }
 
     async def call(self, name: str, arguments: str) -> ToolResult:
         """Run one tool call. Errors go back to the model as text so that it can correct itself."""
@@ -95,6 +101,90 @@ class Toolbox:
 
     def _timeout(self) -> int:
         return max(1, min(self.shell_timeout, int(self.deadline - time.monotonic())))
+
+    async def computer_screenshot(self, action: Any = None, **arguments: Any) -> ToolResult:
+        """Accept common redundant screenshot arguments without masking other mistakes."""
+        if action is not None:
+            if isinstance(action, str):
+                if action != "screenshot":
+                    try:
+                        decoded = json.loads(action)
+                    except json.JSONDecodeError:
+                        decoded = None
+                    if decoded != {"action": "screenshot"}:
+                        description = action.casefold()
+                        if not any(word in description for word in ("screenshot", "screen capture", "chụp màn hình")):
+                            raise ValueError(
+                                'computer_screenshot chỉ chụp màn hình; hãy dùng computer_action cho click/type/key.'
+                            )
+            else:
+                raise ValueError('computer_screenshot nhận action là chuỗi "screenshot" hoặc JSON tương ứng.')
+
+        unexpected = set(arguments) - {"x", "y"}
+        if unexpected:
+            names = ", ".join(sorted(unexpected))
+            raise ValueError(f"computer_screenshot không hỗ trợ tham số: {names}.")
+        for coordinate in ("x", "y"):
+            value = arguments.get(coordinate)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+                raise ValueError(f"computer_screenshot không dùng tọa độ {coordinate}; hãy truyền số vào computer_action.")
+
+        if self.desktop_backend is None:
+            return ToolResult("LỖI: task này không khai báo desktop backend.")
+
+        timeout_sec = self._timeout()
+        if self.desktop_backend == "x11":
+            image_url = await screenshot_x11(self.environment, timeout_sec)
+        else:
+            image_url = await screenshot_gui(self.environment, timeout_sec)
+
+        return ToolResult(
+            f"Đã chụp màn hình bằng backend {self.desktop_backend}.",
+            image_url=image_url,
+        )
+
+    async def computer_action(self, action: Any = None, **arguments: Any) -> ToolResult:
+        if self.desktop_backend is None:
+            return ToolResult("LỖI: task này không khai báo desktop backend.")
+
+        if isinstance(action, dict):
+            action_data = dict(action)
+            action_data.update(arguments)
+        elif isinstance(action, str):
+            try:
+                action_data = json.loads(action)
+            except json.JSONDecodeError:
+                action_data = {"action": action, **arguments}
+            else:
+                if isinstance(action_data, str):
+                    try:
+                        action_data = json.loads(action_data)
+                    except json.JSONDecodeError as error:
+                        raise ValueError("action chứa JSON lồng không hợp lệ") from error
+                if not isinstance(action_data, dict):
+                    raise ValueError("action phải là JSON object hoặc tên thao tác như click")
+                if arguments:
+                    action_data.update(arguments)
+        elif action is None and "type" in arguments:
+            action_data = dict(arguments)
+            action_data["action"] = action_data.pop("type")
+        elif action is None and {"x", "y"}.issubset(arguments):
+            action_data = {"action": "click", **arguments}
+        else:
+            raise ValueError("computer_action cần action hoặc cặp tọa độ x/y để click")
+
+        if "type" in action_data and "action" not in action_data:
+            action_data["action"] = action_data.pop("type")
+        if not isinstance(action_data.get("action"), str):
+            raise ValueError("action.action phải là tên thao tác như click, type hoặc key")
+
+        timeout_sec = self._timeout()
+        if self.desktop_backend == "x11":
+            result = await action_x11(self.environment, action_data, timeout_sec)
+        else:
+            result = await action_gui(self.environment, action_data, timeout_sec)
+
+        return ToolResult(result)
 
     async def run_shell(self, command: str) -> ToolResult:
         result = await self.environment.exec(command, timeout_sec=self._timeout())

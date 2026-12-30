@@ -11,6 +11,30 @@ _GUI_TOKEN_PATH = "/app/.gui_token"
 _ACTIONS = {"click", "double_click", "drag", "type", "key", "scroll", "wait"}
 
 
+def detect_desktop_backend(instruction: str) -> str | None:
+    """Chọn backend theo giao thức desktop được nêu trong instruction."""
+    text = instruction.casefold()
+
+    uses_gui_api = (
+        "gui.local:8000" in text
+        or "/v1/screenshot" in text
+        or "/v1/action" in text
+    )
+    uses_x11 = (
+        "display=:99" in text
+        or "xdotool" in text
+        or "xvfb :99" in text
+    )
+
+    if uses_gui_api and uses_x11:
+        raise ValueError("Instruction có dấu hiệu của cả GUI API và X11.")
+    if uses_gui_api:
+        return "gui"
+    if uses_x11:
+        return "x11"
+    return None
+
+
 def _error_detail(result: Any) -> str:
     return (result.stderr or result.stdout or "không có chi tiết lỗi").strip()
 
@@ -73,14 +97,22 @@ async def _gui_request(
     parts = [
         "set -o pipefail;",
         f'token="$(cat {shlex.quote(_GUI_TOKEN_PATH)})" &&',
-        f"curl -fsS -X {method} -H \"Authorization: Bearer $token\"",
+        f"curl -sS -X {method} -H \"Authorization: Bearer $token\"",
     ]
     if payload is not None:
         body = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
         parts.append('-H "Content-Type: application/json"')
         parts.append(f"--data-binary \"$(printf '%s' {shlex.quote(body)} | base64 -d)\"")
+    parts.append("-w '\\n__HTTP_STATUS__:%{http_code}'")
     parts.append(shlex.quote(url))
-    return await _exec(environment, " ".join(parts), timeout_sec, f"Request {method} {path} thất bại")
+    response = await _exec(environment, " ".join(parts), timeout_sec, f"Request {method} {path} thất bại")
+    body, marker, status_text = response.rpartition("\n__HTTP_STATUS__:")
+    if not marker:
+        raise RuntimeError(f"Request {method} {path}: không đọc được HTTP status")
+    if not status_text.startswith("2"):
+        detail = body.strip() or "không có response body"
+        raise RuntimeError(f"Request {method} {path} trả HTTP {status_text}: {detail}")
+    return body
 
 
 async def action_gui(
@@ -88,7 +120,9 @@ async def action_gui(
 ) -> str:
     """Gửi một action JSON theo protocol của desktop Chromium task."""
     _validate_action(action)
-    response = await _gui_request(environment, "POST", "/v1/action", timeout_sec, action)
+    # GUI API calls its discriminator `type`; the internal/tool protocol uses `action`.
+    payload = {"type": action["action"], **{key: value for key, value in action.items() if key != "action"}}
+    response = await _gui_request(environment, "POST", "/v1/action", timeout_sec, payload)
     return response.strip() or "Đã gửi action tới gui.local."
 
 

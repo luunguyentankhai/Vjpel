@@ -14,6 +14,7 @@ from harbor.models.agent.context import AgentContext
 from vjpel.config import Config
 from vjpel.llm import LLM, DeadlineReached
 from vjpel.tools import SCHEMAS, Toolbox
+from vjpel.computer_use.desktop import detect_desktop_backend
 
 SYSTEM_PROMPT = """Bạn làm việc văn phòng trong một máy Linux, chỉ thao tác qua công cụ.
 1. Đọc hết đề và mọi tài liệu đề nhắc tới trước khi làm. Quy chế mỗi bài một khác.
@@ -68,7 +69,13 @@ class VjpelAgent(BaseAgent):
         deadline = time.monotonic() + cfg.time_budget
         connection = self.model_connection
         llm = LLM(connection.resolved_base_url, connection.api_key, os.environ["VNPTAI_MODELS"])
-        toolbox = Toolbox(environment, deadline, cfg.shell_timeout, cfg.max_output)
+        toolbox = Toolbox(
+            environment,
+            deadline,
+            cfg.shell_timeout,
+            cfg.max_output,
+            desktop_backend=detect_desktop_backend(instruction),
+        )
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": instruction},
