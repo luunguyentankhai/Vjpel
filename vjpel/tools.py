@@ -8,6 +8,8 @@ from typing import Any
 
 from harbor.environments.base import BaseEnvironment
 
+from vjpel.web_tools import WEB_SCHEMAS, register_web_tools
+
 
 @dataclass
 class ToolResult:
@@ -34,9 +36,10 @@ def schema(name: str, description: str, **params: str) -> dict[str, Any]:
 
 SCHEMAS = [
     schema("run_shell", "Chạy một lệnh bash trong container của bài thi.", command="lệnh bash"),
+    *WEB_SCHEMAS,
     schema(
         "view_image",
-        "Xem một file ảnh trong container. PDF scan: đổi sang ảnh bằng pdftoppm trước.",
+        "Xem một file ảnh trong container. PDF scan: đổi sang ảnh bằng pdftoppm hoặc read_doc trước.",
         path="đường dẫn ảnh",
     ),
     schema("finish", "Kết thúc bài. Chỉ gọi khi đã mở lại kết quả và kiểm tra đủ.", summary="đã làm và đã kiểm những gì"),
@@ -58,6 +61,7 @@ class Toolbox:
         self.shell_timeout = shell_timeout
         self.max_output = max_output
         self.handlers = {"run_shell": self.run_shell, "view_image": self.view_image, "finish": self.finish}
+        register_web_tools(self, clip, ToolResult)
 
     async def call(self, name: str, arguments: str) -> ToolResult:
         """Run one tool call. Errors go back to the model as text so that it can correct itself."""
@@ -78,8 +82,9 @@ class Toolbox:
         return ToolResult(f"[exit {result.return_code}]\n{clip(output, self.max_output)}")
 
     async def view_image(self, path: str) -> ToolResult:
-        # Shrinks large images: the gateway charges about 1 token per 1024 pixels.
-        command = f"set -o pipefail; convert {shlex.quote(path)} -resize '1600x1600>' png:- 2>/dev/null | base64 -w0"
+        # Shrinks large images when ImageMagick convert is available; falls back to raw base64.
+        q = shlex.quote(path)
+        command = f"(convert {q} -resize '1600x1600>' png:- 2>/dev/null || cat {q}) | base64 -w0"
         result = await self.environment.exec(command, timeout_sec=self._timeout())
         if result.return_code != 0 or not result.stdout:
             return ToolResult(f"LỖI: không đọc được ảnh {path}")

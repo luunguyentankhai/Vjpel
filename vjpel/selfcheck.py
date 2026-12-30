@@ -35,16 +35,31 @@ def reply(step: int, *calls: tuple[str, str]) -> ChatCompletion:
 
 
 class FakeEnvironment:
+    def __init__(self) -> None:
+        self.uploaded: list[tuple[Path, str]] = []
+
+    async def upload_file(self, source_path: Path, target_path: str) -> None:
+        self.uploaded.append((Path(source_path), target_path))
+
     async def exec(self, command: str, timeout_sec: int | None = None) -> ExecResult:
-        return ExecResult(stdout="aGk=" if "base64" in command else "hello", return_code=0)
+        if "base64" in command:
+            return ExecResult(stdout="aGk=", return_code=0)
+        if "_wh.py web_get" in command:
+            return ExecResult(stdout="STATUS: 200\nURL: http://shop.local:8080/admin", return_code=0)
+        if "_wh.py web_post" in command:
+            return ExecResult(stdout="STATUS: 200\nOK", return_code=0)
+        if "_wh.py read_doc" in command:
+            return ExecResult(stdout="PDF TEXT (/app/files/a.pdf):\nQuy che", return_code=0)
+        return ExecResult(stdout="hello", return_code=0)
 
 
 async def check_loop() -> None:
     replies = [
         reply(1, ("run_shell", '{"command": "ls"}'), ("view_image", '{"path": "/a.png"}')),
         reply(2, ("run_shell", "{broken json")),
-        reply(3),
-        reply(4, ("finish", '{"summary": "ok"}')),
+        reply(3, ("web_get", '{"url": "http://shop.local:8080/admin"}'), ("web_post", '{"url": "http://shop.local:8080/a", "data": {"k": "v"}}'), ("read_doc", '{"path": "/app/files/a.pdf"}')),
+        reply(4),
+        reply(5, ("finish", '{"summary": "ok"}')),
     ]
     sent: list[list[dict]] = []
 
@@ -53,6 +68,7 @@ async def check_loop() -> None:
         return replies[len(sent) - 1]
 
     connection = SimpleNamespace(resolved_base_url="http://fake", api_key="fake")
+    env = FakeEnvironment()
     with (
         tempfile.TemporaryDirectory() as folder,
         patch.object(LLM, "chat", fake_chat),
@@ -61,14 +77,19 @@ async def check_loop() -> None:
     ):
         agent = VjpelAgent(logs_dir=Path(folder), model_name="openai/x/v-swift")
         context = AgentContext()
-        await agent.run("task", FakeEnvironment(), context)
+        await agent.setup(env)
+        await agent.run("task", env, context)
         steps = json.loads((Path(folder) / "trajectory.json").read_text(encoding="utf-8"))["steps"]
 
-    assert [s["response_id"] for s in steps] == ["r1", "r2", "r3", "r4"]
+    assert len(env.uploaded) == 1 and env.uploaded[0][1] == "/tmp/_wh.py"
+    assert [s["response_id"] for s in steps] == ["r1", "r2", "r3", "r4", "r5"]
     assert "hello" in steps[0]["tool_results"][0]
     assert "JSONDecodeError" in steps[1]["tool_results"][0]
+    assert "STATUS: 200" in steps[2]["tool_results"][0]
+    assert "STATUS: 200" in steps[2]["tool_results"][1]
+    assert "Quy che" in steps[2]["tool_results"][2]
     assert [m["role"] for m in sent[1]] == ["system", "user", "assistant", "tool", "tool", "user"]
-    assert context.n_input_tokens == 40
+    assert context.n_input_tokens == 50
 
 
 def check_trim() -> None:
