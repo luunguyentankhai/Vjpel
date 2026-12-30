@@ -14,14 +14,16 @@ from harbor.models.agent.context import AgentContext
 from vjpel.config import Config
 from vjpel.llm import LLM, DeadlineReached
 from vjpel.tools import SCHEMAS, Toolbox
+from vjpel.web_tools import WEB_PROMPT, setup_web_tools
 
-SYSTEM_PROMPT = """Bạn làm việc văn phòng trong một máy Linux, chỉ thao tác qua công cụ.
-1. Đọc hết đề và mọi tài liệu đề nhắc tới trước khi làm. Quy chế mỗi bài một khác.
-2. PDF không ra chữ thì đổi sang ảnh bằng pdftoppm rồi dùng view_image.
-3. Tính toán bằng Python, không tính nhẩm.
-4. Bài thao tác trên màn hình: chỉ dùng ảnh chụp, chuột và bàn phím, không tìm đường vòng vào dữ liệu phía sau.
-5. Chỉ làm đúng phạm vi đề cho. Việc không hoàn tác được thì kiểm tra lại trước khi làm.
-6. Mở lại kết quả để kiểm tra, đạt hết yêu cầu mới gọi finish."""
+SYSTEM_PROMPT = f"""Bạn làm việc văn phòng trong một máy Linux, chỉ thao tác qua công cụ.
+1. Đọc hết đề và mọi tài liệu đề nhắc tới trước khi làm. Quy chế mỗi bài một khác. Dùng `read_doc` cho PDF, XLSX, DOCX, XML, CSV.
+2. PDF không ra chữ thì đổi sang ảnh bằng `read_doc` hoặc `pdftoppm` rồi dùng `view_image`.
+3. {WEB_PROMPT}
+4. Tính toán bằng Python, không tính nhẩm. Giữ số 0 ở đầu mã hóa đơn/phiếu.
+5. Bài thao tác trên màn hình: chỉ dùng ảnh chụp, chuột và bàn phím, không tìm đường vòng vào dữ liệu phía sau.
+6. Chỉ làm đúng phạm vi đề cho. Việc không hoàn tác được thì kiểm tra lại 2 lần trước khi làm.
+7. Mở lại kết quả (cả web lẫn `/app/output/`) để kiểm tra, đạt hết yêu cầu mới gọi `finish`."""
 
 
 def trim_history(messages: list[dict[str, Any]], max_chars: int, max_images: int) -> None:
@@ -55,7 +57,7 @@ class VjpelAgent(BaseAgent):
         return "0.1.0"
 
     async def setup(self, environment: BaseEnvironment) -> None:
-        pass
+        await setup_web_tools(environment)
 
     def save_trajectory(self, steps: list[dict[str, Any]]) -> None:
         """Required after every step: a run without trajectory.json is invalid."""
