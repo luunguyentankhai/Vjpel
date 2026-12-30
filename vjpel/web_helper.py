@@ -521,7 +521,7 @@ class DocReader:
         self.pdf_pages_dir.mkdir(parents=True, exist_ok=True)
         safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(path.resolve()).strip("/"))
         prefix = self.pdf_pages_dir / safe_stem
-        pcmd = ["pdftoppm", "-png", "-r", "150"]
+        pcmd = ["pdftoppm", "-png", "-r", "200"]
         if page_start is not None:
             pcmd += ["-f", str(page_start)]
         if page_end is not None:

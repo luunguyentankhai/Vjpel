@@ -84,7 +84,7 @@ class Toolbox:
     async def view_image(self, path: str) -> ToolResult:
         # Shrinks large images when ImageMagick convert is available; falls back to raw base64.
         q = shlex.quote(path)
-        command = f"(convert {q} -resize '1600x1600>' png:- 2>/dev/null || cat {q}) | base64 -w0"
+        command = f"(convert {q} -resize '2000x2000>' png:- 2>/dev/null || cat {q}) | base64 -w0"
         result = await self.environment.exec(command, timeout_sec=self._timeout())
         if result.return_code != 0 or not result.stdout:
             return ToolResult(f"LỖI: không đọc được ảnh {path}")
