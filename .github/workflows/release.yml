@@ -1,0 +1,23 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # No placeholder here: a release without the real report must fail
+      - run: make submission
+      - run: sha256sum image.tar.gz code.zip | tee SHA256SUMS
+        working-directory: dist
+      - run: gh release create "$GITHUB_REF_NAME" image.tar.gz code.zip SHA256SUMS --verify-tag --notes-file SHA256SUMS
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
