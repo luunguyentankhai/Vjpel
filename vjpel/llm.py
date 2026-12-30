@@ -60,23 +60,34 @@ class LLM:
     ) -> ChatCompletion:
         """Call one model. `deadline` is a time.monotonic() value. Gateway errors that survive the retries are
         raised unchanged, because track2 reruns a task only when it sees the original openai class names."""
-        if thinking and model == "v-pro":
-            params["reasoning_effort"] = "medium"
-        elif thinking:
-            params["extra_body"] = {"chat_template_kwargs": {"enable_thinking": True}}
+        # Rotate across available models on 429 before sleeping a full window.
+        fallback_order = [model] + [m for m in ("v-swift", "v-pro", "v-flash") if m in self.models and m != model]
 
         for attempt in range(self.max_retries + 1):
             await self.limiter.acquire(deadline)
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining < 10:
                 raise DeadlineReached
+            chosen = fallback_order[attempt % len(fallback_order)]
+            call_params = dict(params)
+            if thinking and chosen == "v-pro":
+                call_params["reasoning_effort"] = "medium"
+            elif thinking:
+                call_params["extra_body"] = {"chat_template_kwargs": {"enable_thinking": True}}
             try:
                 return await self.client.chat.completions.create(
-                    model=self.models[model], messages=messages, timeout=min(self.timeout, remaining), **params
+                    model=self.models[chosen], messages=messages, timeout=min(self.timeout, remaining), **call_params
                 )
             except (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError) as error:
-                wait = 30 if isinstance(error, openai.RateLimitError) else 5
-                if attempt == self.max_retries or time.monotonic() + wait > deadline:
+                if isinstance(error, openai.RateLimitError):
+                    wait = 2 if attempt + 1 < len(fallback_order) else 30
+                else:
+                    wait = 5
+                if time.monotonic() + wait > deadline:
+                    if isinstance(error, openai.APITimeoutError):
+                        raise DeadlineReached from error
+                    raise
+                if attempt == self.max_retries:
                     raise
                 await asyncio.sleep(wait)
         raise AssertionError("unreachable")

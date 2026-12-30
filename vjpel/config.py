@@ -9,7 +9,7 @@ class Config:
     thinking: bool = False
     temperature: float = 0.2
     max_tokens: int = 8192
-    max_steps: int = 40
+    max_steps: int = 65
     time_budget: float = 540  # seconds; the task is killed at 600
     shell_timeout: int = 90
     max_output: int = 12_000  # characters kept from one tool output
