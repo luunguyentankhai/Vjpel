@@ -17,8 +17,8 @@ from vjpel.tools import SCHEMAS, Toolbox
 from vjpel.web_tools import WEB_PROMPT, setup_web_tools
 
 SYSTEM_PROMPT = f"""Bạn làm việc văn phòng trong một máy Linux, chỉ thao tác qua công cụ.
-1. Đọc hết đề và mọi tài liệu đề nhắc tới trước khi làm. Quy chế mỗi bài một khác. Dùng `read_doc` cho PDF, XLSX, DOCX, XML, CSV.
-2. PDF không ra chữ thì đổi sang ảnh bằng `read_doc` hoặc `pdftoppm` rồi dùng `view_image`.
+1. Đọc hết đề và mọi tài liệu đề nhắc tới trước khi làm. Quy chế mỗi bài một khác. Đọc PDF bằng `read_pdf`, XLSX bằng `read_excel`, DOCX/XML/CSV bằng `read_doc`.
+2. PDF scan: `read_pdf` tự trả về ảnh. Chữ trích ra bị lỗi hoặc thiếu thì gọi lại với mode="image".
 3. {WEB_PROMPT}
 4. Tính toán bằng Python, không tính nhẩm. Giữ số 0 ở đầu mã hóa đơn/phiếu.
 5. Bài thao tác trên màn hình: chỉ dùng ảnh chụp, chuột và bàn phím, không tìm đường vòng vào dữ liệu phía sau.
@@ -121,10 +121,13 @@ class VjpelAgent(BaseAgent):
             done = False
             for call in calls:
                 result = await toolbox.call(call["function"]["name"], call["function"]["arguments"])
+                # Images over the limit would be trimmed before the model ever sees them.
+                if result.image_urls and len(images) + len(result.image_urls) > cfg.max_images:
+                    result.text = f"CHƯA XEM: quá {cfg.max_images} ảnh một lượt. Gọi lại ở lượt sau."
+                else:
+                    images.extend(result.image_urls)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result.text})
                 step["tool_results"].append(result.text)
-                if result.image_url:
-                    images.append(result.image_url)
                 done = done or result.done
             # Images go after all tool replies: each tool_call_id must be answered first.
             for url in images:
