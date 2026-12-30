@@ -66,7 +66,7 @@ class LLM:
         for attempt in range(self.max_retries + 1):
             await self.limiter.acquire(deadline)
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining < 10:
                 raise DeadlineReached
             chosen = fallback_order[attempt % len(fallback_order)]
             call_params = dict(params)
@@ -83,7 +83,11 @@ class LLM:
                     wait = 2 if attempt + 1 < len(fallback_order) else 30
                 else:
                     wait = 5
-                if attempt == self.max_retries or time.monotonic() + wait > deadline:
+                if time.monotonic() + wait > deadline:
+                    if isinstance(error, openai.APITimeoutError):
+                        raise DeadlineReached from error
+                    raise
+                if attempt == self.max_retries:
                     raise
                 await asyncio.sleep(wait)
         raise AssertionError("unreachable")

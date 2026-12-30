@@ -17,8 +17,8 @@ WEB_PROMPT = (
     "Tệp đính kèm trên web/thư (`/files/...`, `/attachments/...`) là URL HTTP trên web server — "
     "tải bằng `web_get` rồi đọc bằng `read_doc`/`view_image`. "
     "Nếu trang là SPA có mục SCRIPTS (như `app.js`), tải file JS và grep `/api/` trong 1 bước thay vì đoán endpoint. "
-    "Với bài nhiều mục/nhiều trang, lưu dữ liệu đã đọc và bảng quyết định ra `/tmp/notes.json`, "
-    "và gom nhiều lần đọc API/trang vào 1 script Python trong `run_shell` để không bị lặp bước."
+    "Sau khi xem mỗi ảnh chứng từ/PDF scan, ghi ngay dữ liệu trích xuất vào `/tmp/notes.json` để không phải xem lại ảnh cũ. "
+    "Với bài nhiều mục/nhiều trang, gom nhiều lần đọc API/trang vào 1 script Python trong `run_shell` để không bị lặp bước."
 )
 
 WEB_SCHEMAS: list[dict[str, Any]] = json.loads(SCHEMAS_PATH.read_text(encoding="utf-8"))
