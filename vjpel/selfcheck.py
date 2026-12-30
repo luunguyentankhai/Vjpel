@@ -1,24 +1,38 @@
-"""Offline check of the harness loop with a fake model and a fake container. Run: make check"""
+"""Offline checks with a fake model and a fake container. Run: make check (pytest also collects this file)."""
 
 import asyncio
+import contextlib
+import inspect
+import io
 import json
 import os
 import tempfile
+import threading
 import time
+import zipfile
+from collections import defaultdict
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
+import httpx
+import openai
 from harbor.environments.base import ExecResult
 from harbor.models.agent.context import AgentContext
 from openai.types.chat import ChatCompletion
 
-from vjpel.agent import VjpelAgent, trim_history
-from vjpel.computer_use.desktop import action_gui, detect_desktop_backend
-from vjpel.llm import LLM
+from vjpel.agent import VjpelAgent
+from vjpel.computer_use.desktop import HttpScreen, X11Screen, find_screen
+from vjpel.config import Config
+from vjpel.container import Container
+from vjpel.documents import DocumentTools
+from vjpel.in_container import doc_helper
+from vjpel.in_container.web_helper import PageParser, WebClient
+from vjpel.llm import LLM, DeadlineReached
 from vjpel.tools import Toolbox
-from vjpel.web_helper import PageParser, WebClient
-from vjpel.web_tools import WEB_SCHEMAS
+
+GUI_TASK = "Mở http://desk.example:9000 (token ở /run/desk_token), GET http://desk.example:9000/v1/screenshot"
 
 
 def reply(step: int, *calls: tuple[str, str]) -> ChatCompletion:
@@ -40,156 +54,300 @@ def reply(step: int, *calls: tuple[str, str]) -> ChatCompletion:
 
 
 class FakeEnvironment:
-    def __init__(self) -> None:
-        self.uploaded: list[tuple[Path, str]] = []
+    """Records commands. `outputs` maps a piece of the command to its stdout, or to an exit code when it is an int."""
+
+    def __init__(self, **outputs: str | int) -> None:
+        self.outputs = {"base64": "aGk=", "identify": "1280 720", **outputs}
+        self.uploaded: list[str] = []
+        self.commands: list[str] = []
 
     async def upload_file(self, source_path: Path, target_path: str) -> None:
-        self.uploaded.append((Path(source_path), target_path))
+        self.uploaded.append(target_path)
 
     async def exec(self, command: str, timeout_sec: int | None = None) -> ExecResult:
-        if "base64" in command:
-            return ExecResult(stdout="aGk=", return_code=0)
-        if "_wh.py web_get" in command:
-            return ExecResult(stdout="STATUS: 200\nURL: http://shop.local:8080/admin", return_code=0)
-        if "_wh.py web_post" in command:
-            return ExecResult(stdout="STATUS: 200\nOK", return_code=0)
-        if "_wh.py read_doc" in command:
-            return ExecResult(stdout="PDF TEXT (/app/files/a.pdf):\nQuy che", return_code=0)
-        return ExecResult(stdout="hello", return_code=0)
+        self.commands.append(command)
+        output = next((out for piece, out in self.outputs.items() if piece in command), "hello")
+        if isinstance(output, int):
+            return ExecResult(stdout="", stderr="bad request", return_code=output)
+        return ExecResult(stdout=output, return_code=0)
 
 
-async def check_loop() -> None:
+def make_toolbox(environment: FakeEnvironment, instruction: str = "") -> Toolbox:
+    container = Container(environment, time.monotonic() + 30, 10, 12_000)
+    return Toolbox(container, Config.session_path, find_screen(instruction))
+
+
+def test_loop() -> None:
     replies = [
-        reply(1, ("run_shell", '{"command": "ls"}'), ("view_image", '{"path": "/a.png"}')),
+        reply(1, ("run_shell", '{"thought": "xem", "command": "ls"}'), ("view_image", '{"path": "/a.png"}')),
         reply(2, ("run_shell", "{broken json")),
-        reply(3, ("web_get", '{"url": "http://shop.local:8080/admin"}'), ("web_post", '{"url": "http://shop.local:8080/a", "data": {"k": "v"}}'), ("read_doc", '{"path": "/app/files/a.pdf"}')),
+        reply(3, *[("view_image", '{"path": "/a.png"}')] * 4),
         reply(4),
         reply(5, ("finish", '{"summary": "ok"}')),
     ]
     sent: list[list[dict]] = []
 
-    async def fake_chat(self: LLM, model: str, messages: list[dict], deadline: float, **params: object) -> ChatCompletion:
+    async def fake_chat(self: LLM, messages: list[dict], deadline: float, **params: object) -> ChatCompletion:
         sent.append(json.loads(json.dumps(messages)))
         return replies[len(sent) - 1]
 
-    connection = SimpleNamespace(resolved_base_url="http://fake", api_key="fake")
-    env = FakeEnvironment()
+    environment = FakeEnvironment()
+    context = AgentContext()
     with (
         tempfile.TemporaryDirectory() as folder,
         patch.object(LLM, "chat", fake_chat),
-        patch.object(VjpelAgent, "model_connection", connection),
-        patch.dict(os.environ, {"VNPTAI_MODELS": "x/v-swift,x/v-pro"}),
+        patch.object(VjpelAgent, "model_connection", SimpleNamespace(resolved_base_url="http://fake", api_key="fake")),
+        patch.dict(os.environ, {"VNPTAI_MODELS": "x/one,x/two"}),
     ):
-        agent = VjpelAgent(logs_dir=Path(folder), model_name="openai/x/v-swift")
-        context = AgentContext()
-        await agent.setup(env)
-        await agent.run("task", env, context)
+        agent = VjpelAgent(logs_dir=Path(folder), model_name="openai/x/one")
+        asyncio.run(agent.setup(environment))
+        asyncio.run(agent.run("task", environment, context))
         steps = json.loads((Path(folder) / "trajectory.json").read_text(encoding="utf-8"))["steps"]
 
-    assert len(env.uploaded) == 1 and env.uploaded[0][1] == "/tmp/_wh.py"
-    assert [s["response_id"] for s in steps] == ["r1", "r2", "r3", "r4", "r5"]
+    assert {Path(target).suffix for target in environment.uploaded} >= {".py", ".whl"}
+    assert [step["response_id"] for step in steps] == ["r1", "r2", "r3", "r4", "r5"]
     assert "hello" in steps[0]["tool_results"][0]
     assert "JSONDecodeError" in steps[1]["tool_results"][0]
-    assert "STATUS: 200" in steps[2]["tool_results"][0]
-    assert "STATUS: 200" in steps[2]["tool_results"][1]
-    assert "Quy che" in steps[2]["tool_results"][2]
+    assert ["CHƯA GỬI ẢNH" in text for text in steps[2]["tool_results"]] == [False, False, False, True]
     assert [m["role"] for m in sent[1]] == ["system", "user", "assistant", "tool", "tool", "user"]
     assert context.n_input_tokens == 50
 
 
-def check_trim() -> None:
+def test_trim_history() -> None:
     messages = [{"role": "user", "content": "task"}]
-    messages += [{"role": "tool", "tool_call_id": str(i), "content": "x" * 1000} for i in range(5)]
+    messages += [{"role": "tool", "tool_call_id": str(i), "content": "x" * 1000} for i in range(5)]  # no documents
     messages += [{"role": "user", "content": [{"type": "image_url"}]} for _ in range(3)]
-    trim_history(messages, max_chars=2500, max_images=1)
+    VjpelAgent.trim_history(messages, max_chars=2500, max_images=1)
     assert len(messages) == 9 and messages[0]["content"] == "task"
     assert messages[5]["content"] == "x" * 1000, "the newest tool output must stay"
     assert messages[1]["content"] != "x" * 1000
     assert sum(isinstance(m["content"], list) for m in messages) == 1
 
 
-async def check_computer_tools() -> None:
-    assert detect_desktop_backend("Use DISPLAY=:99 with xdotool") == "x11"
-    assert detect_desktop_backend("Call http://gui.local:8000/v1/screenshot") == "gui"
-    assert detect_desktop_backend("A regular file task") is None
+def test_trim_keeps_documents_longest() -> None:
+    messages: list[dict] = []
+    for number, name in enumerate(["read_doc", "run_shell", "run_shell"]):
+        function = {"name": name, "arguments": json.dumps({"command": "y" * 2000})}
+        messages.append({"role": "assistant", "tool_calls": [{"id": f"c{number}", "function": function}]})
+        messages.append({"role": "tool", "tool_call_id": f"c{number}", "content": "x" * 1000})
+    original = messages[2]["tool_calls"][0]
+    VjpelAgent.trim_history(messages, max_chars=6000, max_images=1)
+    assert messages[1]["content"] == messages[5]["content"] == "x" * 1000, "the document and the newest output stay"
+    short = messages[2]["tool_calls"][0]["function"]["arguments"]
+    assert len(short) < 600 and json.loads(short), "an old script is cut but stays valid JSON"
+    assert len(original["function"]["arguments"]) > 2000, "the trajectory keeps the original"
+
+
+def test_llm_rotates_models() -> None:
+    """Any list of models works: a task keeps its model, and moves to another one while that one rests."""
+    llm = LLM("http://x", "k", "other/one, other/two,other/three", Config(model_params={"two": {"effort": "low"}}))
+    asked, slept = [], []
+    broken: set[str] = set()
+
+    async def create(**params: object) -> str:
+        asked.append((params["model"], params["extra_body"]))
+        if params["model"] in broken:
+            response = httpx.Response(429, request=httpx.Request("POST", "http://x"))
+            raise openai.RateLimitError("limit", response=response, body=None)
+        return "answer"
+
+    async def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    async def ask(times: int, budget: float) -> None:
+        for _ in range(times):
+            assert await llm.chat([], time.monotonic() + budget) == "answer"
+
+    llm.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with patch("vjpel.llm.asyncio.sleep", fake_sleep), patch.object(LLM, "ready_at", defaultdict(float)):
+        asyncio.run(ask(4, 100))
+        assert [name for name, _ in asked] == ["other/one"] * 4
+        broken.add("other/one")
+        asyncio.run(ask(3, 100))
+        assert [name for name, _ in asked[4:]] == ["other/one"] + ["other/two"] * 3
+        assert asked[5][1] == {"effort": "low"} and asked[0][1] is None
+        assert max(slept) == 0, "no waiting while another model is free"
+        broken |= {"other/two", "other/three"}
+        LLM.ready_at.clear()
+        assert LLM("http://x", "k", "other/one,other/two", Config(), "two").next_model() == "other/two"
+        assert LLM("http://x", "k", "other/one,other/two", Config(), "absent").next_model() == "other/one"
+        LLM.ready_at["other/two"] = time.monotonic() + 9
+        assert LLM("http://x", "k", "other/one,other/two", Config(), "two").next_model() == "other/one"
+        for answered, expected in ((True, DeadlineReached), (False, openai.RateLimitError)):
+            llm.answered = answered
+            LLM.ready_at.clear()
+            try:
+                asyncio.run(ask(1, 20))
+            except expected:
+                continue
+            raise AssertionError("no model is ready before the deadline")
+
+
+def test_schemas_match_handlers() -> None:
+    boxes = [make_toolbox(FakeEnvironment()), make_toolbox(FakeEnvironment(), "DISPLAY=:7")]
+    assert {name for box in boxes for name in box.handlers} == {s["function"]["name"] for s in Toolbox.SCHEMAS}
+    for box in boxes:
+        assert len(box.schemas) == len(box.handlers)
+        for schema in box.schemas:
+            function = schema["function"]
+            parameters = inspect.signature(box.handlers[function["name"]]).parameters
+            names = list(function["parameters"]["properties"])
+            assert names[0] == "thought" and set(names[1:]) == set(parameters), function["name"]
+            assert function["parameters"]["required"][0] == "thought"
+    assert "web_get" not in boxes[1].handlers and "computer_action" not in boxes[0].handlers
+
+
+def test_repeated_calls_are_reported() -> None:
+    async def ask(*commands: str) -> list[int]:
+        box = make_toolbox(FakeEnvironment())
+        counts = []
+        for number, command in enumerate(commands):
+            result = await box.call("run_shell", json.dumps({"thought": f"{number}", "command": command}))
+            assert ("LẶP LẠI" in result.text) == (box.repeats > 0)
+            counts.append(box.repeats)
+        return counts
+
+    assert asyncio.run(ask("ls", "ls", "pwd", "ls", "pwd")) == [0, 1, 0, 2, 1], "a new thought alone changes nothing"
+
+
+def test_find_screen() -> None:
+    gui = find_screen(GUI_TASK)
+    assert isinstance(gui, HttpScreen)
+    assert (gui.base_url, gui.token_path) == ("http://desk.example:9000/v1", "/run/desk_token")
+    x11 = find_screen("Màn hình ảo (`DISPLAY=:7`), dùng `xdotool`")
+    assert isinstance(x11, X11Screen) and x11.display == ":7"
+    assert find_screen("Trang http://shop.local:8080, cookie ở /app/.session") is None
+
+
+def test_shell_cannot_go_around_the_screen() -> None:
+    def ran(task: str, command: str) -> bool:
+        environment = FakeEnvironment()
+        asyncio.run(make_toolbox(environment, task).call("run_shell", json.dumps({"command": command})))
+        return command in environment.commands
+
+    for command in ("curl http://desk.example:9000/v1/files", "cat /run/desk_token", "echo 1.2.3.4 x >> /etc/hosts"):
+        assert not ran(GUI_TASK, command) and ran("", command), command
+    assert not ran("DISPLAY=:7", "DISPLAY=:7 xdotool click 1") and ran("DISPLAY=:7", "cat /app/output/answer.json")
+
+
+def test_desktop_actions() -> None:
+    actions = [
+        {"type": "click", "at": [500, 1000]},
+        {"type": "key", "keys": ["ctrl", "enter"]},
+        {"type": "scroll", "at": [0, 500], "dy": -3},
+    ]
+    environment = FakeEnvironment()
+    result = asyncio.run(make_toolbox(environment, GUI_TASK).call("computer_action", json.dumps({"actions": actions})))
+    assert len(result.image_urls) == 1 and "LỖI" not in result.text
+    sent = [command for command in environment.commands if "/action" in command]
+    assert '{"type": "click", "x": 640, "y": 719}' in sent[0], "points become pixels of the real screen"
+    assert '{"type": "key", "keys": ["ctrl", "enter"]}' in sent[1] and len(sent) == 3
+    assert "MÀN HÌNH KHÔNG ĐỔI" in result.text, "the fake screen never changes"
+    assert "circle 0,500 10,500" in environment.commands[-1], "the last point is marked on the picture"
 
     environment = FakeEnvironment()
-    action = {"action": "click", "x": 12, "y": 34}
-    for backend in ("x11", "gui"):
-        screenshot = AsyncMock(return_value=f"data:image/png;base64,{backend}")
-        perform_action = AsyncMock(return_value=f"action ran on {backend}")
-        with (
-            patch("vjpel.tools.screenshot_x11", new=screenshot if backend == "x11" else AsyncMock()),
-            patch("vjpel.tools.screenshot_gui", new=screenshot if backend == "gui" else AsyncMock()),
-            patch("vjpel.tools.action_x11", new=perform_action if backend == "x11" else AsyncMock()),
-            patch("vjpel.tools.action_gui", new=perform_action if backend == "gui" else AsyncMock()),
-        ):
-            toolbox = Toolbox(environment, time.monotonic() + 30, 10, 1000, desktop_backend=backend)
-            for screenshot_arguments in (
-                "{}",
-                '{"action":"screenshot"}',
-                '{"action":"{\\"action\\":\\"screenshot\\"}"}',
-                '{"action":"Please take a screenshot now"}',
-                '{"x":12,"y":34}',
-            ):
-                image_result = await toolbox.call("computer_screenshot", screenshot_arguments)
-                assert image_result.image_urls == [f"data:image/png;base64,{backend}"]
+    asyncio.run(make_toolbox(environment, "DISPLAY=:7").call("computer_action", json.dumps({"actions": actions})))
+    sent = [command for command in environment.commands if "xdotool" in command]
+    assert "mousemove 640 719 click --repeat 1 --delay 80 1" in sent[0]
+    assert "key --clearmodifiers ctrl+Return" in sent[1]
+    assert "mousemove 0 360 click --repeat 3 4" in sent[2]
 
-            action_results = [
-                await toolbox.call("computer_action", json.dumps({"action": json.dumps(action)})),
-                await toolbox.call("computer_action", json.dumps(action)),
-                await toolbox.call("computer_action", json.dumps({"action": "click", "x": 12, "y": 34})),
-                await toolbox.call("computer_action", json.dumps({"x": 12, "y": 34})),
-            ]
+    environment = FakeEnvironment()
+    look = asyncio.run(make_toolbox(environment, GUI_TASK).call("computer_action", '{"actions": "[]"}'))
+    assert len(look.image_urls) == 1 and "LỖI" not in look.text, "a list sent as a string is accepted"
 
-        assert all(result.text == f"action ran on {backend}" for result in action_results)
-        assert screenshot.await_count == 5
-        assert perform_action.await_count == 4
-        assert perform_action.await_args.args[1] == action
-
-    invalid_screenshot = await Toolbox(
-        environment, time.monotonic() + 30, 10, 1000, desktop_backend="x11"
-    ).call("computer_screenshot", '{"action":"click"}')
-    assert "chỉ chụp màn hình" in invalid_screenshot.text
-
-    invalid_screenshot_coordinates = await Toolbox(
-        environment, time.monotonic() + 30, 10, 1000, desktop_backend="x11"
-    ).call("computer_screenshot", '{"x":"left","y":20}')
-    assert "không dùng tọa độ x" in invalid_screenshot_coordinates.text
-
-    invalid_action_name = await Toolbox(
-        environment, time.monotonic() + 30, 10, 1000, desktop_backend="x11"
-    ).call("computer_action", '{"action":"hover","x":12,"y":34}')
-    assert "action không hỗ trợ" in invalid_action_name.text
-
-    no_desktop = Toolbox(environment, time.monotonic() + 30, 10, 1000)
-    assert "không khai báo desktop backend" in (await no_desktop.computer_screenshot()).text
-    assert "không khai báo desktop backend" in (
-        await no_desktop.computer_action(json.dumps(action))
-    ).text
-    invalid_json = await Toolbox(
-        environment, time.monotonic() + 30, 10, 1000, desktop_backend="x11"
-    ).call("computer_action", '{"action":')
-    assert "JSONDecodeError" in invalid_json.text
-
-    with patch("vjpel.computer_use.desktop._gui_request", new=AsyncMock(return_value="ok")) as request:
-        await action_gui(environment, action, 10)
-    assert request.await_args.args[1:] == ("POST", "/v1/action", 10, {"type": "click", "x": 12, "y": 34})
+    environment = FakeEnvironment(**{"/action": 22})
+    result = asyncio.run(make_toolbox(environment, GUI_TASK).call("computer_action", json.dumps({"actions": actions})))
+    assert "bad request" in result.text
+    assert sum("/action" in command for command in environment.commands) == 1, "stop at the first error"
 
 
-def check_web_helper() -> None:
-    names = [s["function"]["name"] for s in WEB_SCHEMAS]
-    assert names == ["web_get", "web_post", "read_doc"]
-    encoded = WebClient.encode_url("http://erp.local:8080/admin/nhan-su/Trần Mỹ Linh?q=a b")
-    assert " " not in encoded and "%20" in encoded and "Tr%E1%BA%A7n" in encoded
+def test_read_pdf() -> None:
+    page = "chữ " * 20
+    environment = FakeEnvironment(pdfinfo="Title: x\nPages:  6\n", pdftotext=f"{page}\f\f{page}\f\f\f\f")
+    result = asyncio.run(make_toolbox(environment).call("read_doc", '{"path": "/a b.PDF"}'))
+    assert len(result.image_urls) == 3 and 'pages="6-6"' in result.text, "text and scanned pages, then paging"
+    assert [*DocumentTools.parse_pages("2-", 5)] == [2, 3, 4, 5] and [*DocumentTools.parse_pages("9", 9)] == [9]
+
+
+def test_preload_reads_named_documents() -> None:
+    files = "/app/.session\n/app/files/a.pdf\n/app/files/other.pdf\n/app/files/scan.png\n"
+    environment = FakeEnvironment(find=files, pdfinfo="Pages: 1\n", pdftotext="quy chế " * 10)
+    text = asyncio.run(make_toolbox(environment).documents.preload("Đọc /app/files/a.pdf và scan.png"))
+    assert "=== /app/files/a.pdf ===" in text and "quy chế" in text
+    assert "other.pdf ===" not in text and "scan.png ===" not in text, "only named text documents are read"
+    assert "/app/files/other.pdf" in text and ".session" not in text, "the list holds every file of the task"
+    assert asyncio.run(make_toolbox(FakeEnvironment(find="")).documents.preload("x")) == ""
+
+
+def test_read_docx_and_text() -> None:
+    def printed(path: Path, start: int = 1, limit: int = 1000) -> str:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.suppress(SystemExit):
+            doc_helper.main(path, "", start, limit)
+        return output.getvalue()
+
+    run = "<w:r><w:rPr>{}</w:rPr><w:t>{}</w:t></w:r>"
+    body = f"<w:p>{run.format('', 'Giá 05')}{run.format('<w:strike/>', 'cũ')}</w:p>"
+    table = f"<w:tbl><w:tr><w:tc>{body}</w:tc><w:tc>{body}</w:tc></w:tr></w:tbl>"
+    xmlns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    with tempfile.TemporaryDirectory() as folder:
+        docx, text = Path(folder, "a.docx"), Path(folder, "a.csv")
+        with zipfile.ZipFile(docx, "w") as archive:
+            archive.writestr("word/document.xml", f"<w:document {xmlns}><w:body>{body}{table}</w:body></w:document>")
+        text.write_text("\ufeffmã,tiền\n007,1\n008,2\n", encoding="utf-8")
+        assert "Giá 05[gạch bỏ: cũ]\nGiá 05[gạch bỏ: cũ] | Giá 05[gạch bỏ: cũ]" in printed(docx)
+        assert printed(text, limit=14) == "mã,tiền\n007,1\n...CÒN NỮA: gọi lại read_doc với start_row=3\n"
+        assert printed(text, start=3) == "008,2\n"
+
+
+def test_web_client() -> None:
+    class Site(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf" if "files" in self.path else "text/html")
+            self.end_headers()
+            table = b"<table><tr><td>7</td><td></td></tr></table>"
+            self.wfile.write(self.headers["Cookie"].encode() + table + b"<p>" + b"x" * 20_000)
+
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(422)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_: object) -> None: ...
+
+    server = HTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    with tempfile.TemporaryDirectory() as folder:
+        session = Path(folder, "session")
+        session.write_text("session=abc\n")
+        client = WebClient(session, Path(folder, "saved"))
+        page = client.request("GET", f"{base}/Trần Linh", {}, "form")
+        assert page.startswith("RAW: ") and "session=abc" in page and "LẤY BẢNG" in page
+        assert client.tables(base) == [[["7", ""]]], "empty cells keep their place"
+        for number in (1, 2):
+            client.request("GET", f"{base}/files/{number}/a.pdf", {}, "form")
+        assert len([*client.download_dir.glob("*.pdf")]) == 2, "same file name in two folders"
+        assert "STATUS: 422" in client.request("POST", base, {"a": [1, 2], "b": None}, "form")
+        assert "a=1&a=2" in client.request("POST", base, {"a": [1, 2], "b": None}, "form")
+    server.shutdown()
+
+    encoded = WebClient.encode_url("http://erp.local:8080/nhan-su/Trần Mỹ Linh?q=a b&r=x%26y")
+    assert encoded.endswith("/Tr%E1%BA%A7n%20M%E1%BB%B9%20Linh?q=a%20b&r=x%26y"), "encoded parts stay as they are"
     parser = PageParser("http://shop.local:8080/")
-    parser.feed('<html><head><script src="/static/app.js"></script></head><body><a href="/x">X</a></body></html>')
-    assert parser.scripts == ["http://shop.local:8080/static/app.js"]
+    parser.feed('<script src="/app.js"></script><table><tr><th>Mã</th><th>Khách</th></tr>')
+    parser.feed("<tr><td>1<br>2</td><td>A</td></tr></table>")
+    assert parser.scripts == ["http://shop.local:8080/app.js"]
+    rows = [" ".join(line.split()) for line in "".join(parser.text_parts).splitlines() if line.strip()]
+    assert rows == ["Mã | Khách |", "1 2 | A |"]
+    assert parser.tables == [[["Mã", "Khách"], ["1 2", "A"]]]
 
 
 if __name__ == "__main__":
-    check_trim()
-    check_web_helper()
-    asyncio.run(check_loop())
-    asyncio.run(check_computer_tools())
+    for name, test in list(globals().items()):
+        if name.startswith("test_"):
+            test()
     print("OK")

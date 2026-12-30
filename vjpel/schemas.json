@@ -1,0 +1,126 @@
+{
+"common": {"thought": {"type": "string", "description": "Viết trước khi chọn bước, 1-4 câu: kết quả vừa rồi cho thấy gì, đã xong gì, còn gì, vì sao chọn bước này. Bước trước không có tác dụng thì nêu cách khác."}},
+"tools": [
+  {
+    "type": "function",
+    "function": {
+      "name": "run_shell",
+      "description": "Chạy một lệnh bash trong container của bài thi. Có sẵn Python 3.12 với openpyxl, LibreOffice, ImageMagick, poppler, jq, curl.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {"type": "string", "description": "lệnh bash"}
+        },
+        "required": ["command"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_doc",
+      "description": "Đọc một file: PDF (trang có chữ trả về chữ, trang scan trả về ảnh, tối đa 3 ảnh mỗi lượt), XLSX (kèm địa chỉ ô, công thức, ô gộp, dòng/cột ẩn, ghi chú), DOCX, XML, CSV, JSON, TXT, log và .gz.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "description": "đường dẫn file trong container"},
+          "pages": {"type": "string", "description": "PDF: trang cần đọc, \"3\" hoặc \"2-5\"; bỏ trống là tất cả"},
+          "as_image": {"type": "boolean", "description": "PDF: true để xem trang dạng ảnh, dùng khi chữ trích ra bị lỗi, thiếu, hoặc trang có dấu, chữ ký, chữ viết tay, gạch xóa"},
+          "sheet": {"type": "string", "description": "XLSX: tên sheet; bỏ trống là tất cả"},
+          "start_row": {"type": "integer", "description": "XLSX và file chữ: dòng bắt đầu, dùng để đọc tiếp phần CÒN NỮA"}
+        },
+        "required": ["path"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "view_image",
+      "description": "Xem một file ảnh. Chi tiết nhỏ (con dấu, chữ ký, chữ mờ): cắt và phóng to vùng đó bằng `convert -crop` rồi xem ảnh đã cắt.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "description": "đường dẫn ảnh"}
+        },
+        "required": ["path"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "web_get",
+      "description": "Gửi HTTP GET tới URL nội bộ (tự gửi cookie /app/.session). Trang HTML trả về chữ gọn, bảng, form, link và script JS; file (PDF, ảnh, XLSX, ZIP) được lưu vào /tmp/_web_downloads/.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {"type": "string", "description": "URL đầy đủ, ví dụ http://shop.local:8080/admin"}
+        },
+        "required": ["url"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "web_post",
+      "description": "Gửi HTTP POST/PUT/DELETE tới URL nội bộ (tự gửi cookie /app/.session) để nộp form hoặc gọi API.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {"type": "string", "description": "URL action của form hoặc API"},
+          "data": {"type": "object", "description": "các trường của form hoặc JSON body"},
+          "method": {"type": "string", "enum": ["POST", "PUT", "PATCH", "DELETE"], "description": "mặc định POST"},
+          "content_type": {"type": "string", "enum": ["form", "json"], "description": "mặc định form"}
+        },
+        "required": ["url", "data"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "computer_action",
+      "description": "Thao tác chuột, bàn phím theo thứ tự rồi trả về một ảnh màn hình. Danh sách rỗng [] là chỉ chụp màn hình. Dừng ở thao tác lỗi đầu tiên. Ví dụ: [{\"type\":\"click\",\"at\":[100,200]},{\"type\":\"key\",\"keys\":[\"ctrl\",\"a\"]},{\"type\":\"type\",\"text\":\"8,25\"}]",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {"type": "string", "enum": ["click", "double_click", "drag", "type", "key", "scroll", "wait"]},
+                "at": {"type": "array", "items": {"type": "integer"}, "description": "[x, y] trên ảnh chụp 1000x1000, (0, 0) là góc trên trái; cần cho click, double_click, scroll, drag (điểm đầu)"},
+                "to": {"type": "array", "items": {"type": "integer"}, "description": "drag: điểm cuối [x, y]"},
+                "button": {"type": "string", "enum": ["left", "middle", "right"]},
+                "text": {"type": "string", "description": "type: chữ cần gõ"},
+                "keys": {"type": "array", "items": {"type": "string"}, "description": "key: ví dụ [\"enter\"], [\"ctrl\",\"s\"], [\"pagedown\"]"},
+                "dy": {"type": "integer", "description": "scroll: số nấc từ -10 đến 10, dương là cuộn xuống"},
+                "seconds": {"type": "number", "description": "wait: tối đa 10"}
+              },
+              "required": ["type"]
+            }
+          }
+        },
+        "required": ["actions"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "finish",
+      "description": "Kết thúc bài. Chỉ gọi khi đã mở lại kết quả và kiểm tra đủ.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "summary": {"type": "string", "description": "đã làm và đã kiểm những gì"}
+        },
+        "required": ["summary"]
+      }
+    }
+  }
+]
+}

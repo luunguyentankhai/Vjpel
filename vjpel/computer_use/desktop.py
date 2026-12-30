@@ -1,194 +1,191 @@
-import base64
+"""Screen tasks: screenshots, mouse and keyboard.
+
+The model always sees the action protocol in schemas.json. Each `Screen` class translates it for one kind of desktop,
+so supporting another desktop API means adding one class and one line in `find_screen`.
+"""
+
 import json
 import re
 import shlex
-from typing import Any
+from typing import Any, Protocol
 
-from harbor.environments.base import BaseEnvironment
+from vjpel.container import CommandError, Container, ToolResult
 
-_GUI_URL = "http://gui.local:8000"
-_GUI_TOKEN_PATH = "/app/.gui_token"
-_ACTIONS = {"click", "double_click", "drag", "type", "key", "scroll", "wait"}
+Action = dict[str, Any]
 
 
-def detect_desktop_backend(instruction: str) -> str | None:
-    """Chọn backend theo giao thức desktop được nêu trong instruction."""
-    text = instruction.casefold()
+class Screen(Protocol):
+    def screenshot_command(self) -> str:
+        """Shell command that writes a PNG of the screen to stdout."""
 
-    uses_gui_api = (
-        "gui.local:8000" in text
-        or "/v1/screenshot" in text
-        or "/v1/action" in text
+    def action_command(self, action: Action) -> str:
+        """Shell command that performs one action, and fails when the action is invalid."""
+
+    def is_bypass(self, command: str) -> bool:
+        """Whether a shell command of the model goes around `computer_action`."""
+
+
+class HttpScreen:
+    """Desktop behind an HTTP API: GET <base>/screenshot, POST <base>/action. The API validates the actions itself."""
+
+    def __init__(self, base_url: str, token_path: str) -> None:
+        self.base_url = base_url
+        self.token_path = token_path
+
+    def _curl(self, endpoint: str, *options: str) -> str:
+        token = f'-H "Authorization: Bearer $(cat {shlex.quote(self.token_path)})"'
+        return " ".join(["curl -sS --fail-with-body", token, *options, shlex.quote(f"{self.base_url}/{endpoint}")])
+
+    def screenshot_command(self) -> str:
+        return self._curl("screenshot")
+
+    def action_command(self, action: Action) -> str:
+        body = shlex.quote(json.dumps(action, ensure_ascii=False))
+        return self._curl("action", "-H 'Content-Type: application/json'", f"--data-binary {body}")
+
+    def is_bypass(self, command: str) -> bool:
+        host = re.escape(self.base_url.split("/")[2].split(":")[0])
+        places = rf"{host}|{re.escape(self.token_path)}|/etc/hosts"
+        return bool(re.search(rf"{places}|\b(curl|wget|urllib|requests)\b", command))
+
+
+class X11Screen:
+    """X display inside the task container, driven with ImageMagick and xdotool."""
+
+    BUTTONS = {"left": 1, "middle": 2, "right": 3}
+    # Names used by the action protocol -> X keysyms. Other keys (letters, F1...) have the same name.
+    KEYSYMS = {
+        "enter": "Return",
+        "tab": "Tab",
+        "esc": "Escape",
+        "backspace": "BackSpace",
+        "delete": "Delete",
+        "insert": "Insert",
+        "up": "Up",
+        "down": "Down",
+        "left": "Left",
+        "right": "Right",
+        "home": "Home",
+        "end": "End",
+        "pageup": "Prior",
+        "pagedown": "Next",
+        **{f"f{n}": f"F{n}" for n in range(1, 13)},
+    }
+
+    def __init__(self, display: str) -> None:
+        self.display = display
+
+    def screenshot_command(self) -> str:
+        return f"DISPLAY={self.display} import -window root png:-"
+
+    def action_command(self, action: Action) -> str:
+        kind = action["type"]
+        if kind == "wait":
+            return f"sleep {float(action['seconds'])}"
+        return f"DISPLAY={self.display} xdotool {self._xdotool(kind, action)}"
+
+    def is_bypass(self, command: str) -> bool:
+        return bool(re.search(r"\bxdotool\b|\bimport -window\b|\bscrot\b", command))
+
+    def _xdotool(self, kind: str, action: Action) -> str:
+        if kind == "type":
+            # Not faster: a short delay loses Vietnamese accents.
+            return f"type --clearmodifiers --delay 20 -- {shlex.quote(action['text'])}"
+        if kind == "key":
+            keys = "+".join(self.KEYSYMS.get(key.lower(), key) for key in action["keys"])
+            return f"key --clearmodifiers {shlex.quote(keys)}"
+
+        if kind not in ("click", "double_click", "drag", "scroll"):
+            raise ValueError(f"không có thao tác {kind!r}")
+        move = f"mousemove {int(action['x'])} {int(action['y'])}"
+        if kind == "scroll":
+            dy = int(action["dy"])
+            return f"{move} click --repeat {abs(dy)} {5 if dy > 0 else 4}"
+        button = self.BUTTONS[action.get("button", "left")]
+        if kind == "drag":
+            target = f"{int(action['to_x'])} {int(action['to_y'])}"
+            return f"{move} mousedown {button} mousemove --sync {target} mouseup {button}"
+        return f"{move} click --repeat {2 if kind == 'double_click' else 1} --delay 80 {button}"
+
+
+def find_screen(instruction: str) -> Screen | None:
+    """Read the desktop's address from the task text. None means that the task has no screen."""
+    token = re.search(r"/[\w./-]*token\b", instruction)
+    url = re.search(r"https?://[\w.-]+(?::\d+)?", instruction)
+    if token and url:
+        return HttpScreen(f"{url.group()}/v1", token.group())
+    display = re.search(r"DISPLAY=(:\d+)", instruction)
+    return X11Screen(display.group(1)) if display else None
+
+
+class DesktopTools:
+    PROMPT = (
+        "Bài thao tác trên màn hình: chỉ dùng ảnh chụp, chuột và bàn phím qua `computer_action`, không tìm đường "
+        "vòng vào dữ liệu phía sau. Lần đầu gọi với `actions` là [] để xem màn hình. Lần nào cũng nhận ảnh sau thao "
+        "tác, không cần chụp lại. Tài liệu có liên kết trên phần mềm thì mở và đọc ngay trên màn hình. "
+        "Gộp các thao tác chắc chắn (bấm vào ô, ctrl+a, gõ chữ, tab) vào một lần gọi. "
+        "Không chụp hay bấm chuột bằng `run_shell` (curl, xdotool, import): ảnh đã đổi thang tọa độ nên sẽ bấm lệch. "
+        "Trước khi bấm Lưu/Duyệt/Từ chối, nhìn ảnh để chắc đúng bản ghi và chữ tiếng Việt đủ dấu."
     )
-    uses_x11 = (
-        "display=:99" in text
-        or "xdotool" in text
-        or "xvfb :99" in text
-    )
+    SETTLE_SECONDS = 0.7  # time for the app to redraw before the screenshot
+    # Side of the square image sent to the model. Some models answer in pixels, others on a 0-1000 scale whatever the
+    # image size; on a 1000x1000 image both mean the same point.
+    SCALE = 1000
 
-    if uses_gui_api and uses_x11:
-        raise ValueError("Instruction có dấu hiệu của cả GUI API và X11.")
-    if uses_gui_api:
-        return "gui"
-    if uses_x11:
-        return "x11"
-    return None
+    def __init__(self, container: Container, screen: Screen) -> None:
+        self.container = container
+        self.screen = screen
+        self.size: tuple[int, int] | None = None  # real width and height, read once
+        self.last_image = ""
 
+    async def look(self, mark: list[int] | None = None) -> str:
+        """Screenshot as a data URL, with a red circle around `mark` if given.
 
-def _error_detail(result: Any) -> str:
-    return (result.stderr or result.stdout or "không có chi tiết lỗi").strip()
+        Dates are left out of the PNG, so equal screens give equal images."""
+        if self.size is None:
+            command = f"set -o pipefail; {self.screen.screenshot_command()} | identify -format '%w %h' -"
+            width, height = (await self.container.run(command)).split()
+            self.size = int(width), int(height)
+        circle = ""
+        if mark:
+            x, y = mark
+            circle = f"-fill none -stroke red -strokewidth 3 -draw 'circle {x},{y} {x + 10},{y}' "
+        resize = f"-resize '{self.SCALE}x{self.SCALE}!'"
+        square = f"convert - {resize} {circle}-define png:exclude-chunks=date,time png:-"
+        return await self.container.image(f"{self.screen.screenshot_command()} | {square}")
 
+    def to_pixels(self, action: Action) -> Action:
+        """Turn the points of the model ("at", "to") into the pixel fields that a Screen takes."""
+        action = dict(action)
+        for field, names in (("at", ("x", "y")), ("to", ("to_x", "to_y"))):
+            if field in action:
+                point = action.pop(field)
+                for name, value, side in zip(names, point, self.size, strict=True):
+                    if not 0 <= value <= self.SCALE:
+                        raise ValueError(f"{field}={point} nằm ngoài ảnh 0-{self.SCALE}")
+                    action[name] = min(side - 1, round(value * side / self.SCALE))
+        return action
 
-async def _exec(environment: BaseEnvironment, command: str, timeout_sec: int, purpose: str) -> str:
-    result = await environment.exec(command, timeout_sec=max(1, timeout_sec))
-    if result.return_code != 0:
-        raise RuntimeError(f"{purpose}: {_error_detail(result)}")
-    return result.stdout or ""
-
-
-def _validate_action(action: dict[str, Any]) -> str:
-    if not isinstance(action, dict):
-        raise ValueError("action phải là một JSON object")
-    name = action.get("action")
-    if name not in _ACTIONS:
-        raise ValueError(f"action không hỗ trợ: {name!r}")
-    return name
-
-
-async def screenshot_x11(environment: BaseEnvironment, timeout_sec: int) -> str:
-    """Chụp màn hình X11 hiện tại và trả về PNG data URL."""
-    command = (
-        'tmp="$(mktemp /tmp/vjpel-screen-XXXXXX.png)" && '
-        'trap \'rm -f "$tmp"\' EXIT && '
-        'DISPLAY=:99 import -window root "$tmp" && '
-        'base64 -w0 "$tmp"'
-    )
-    encoded = await _exec(environment, command, timeout_sec, "Không chụp được màn hình X11")
-    if not encoded.strip():
-        raise RuntimeError("Không chụp được màn hình X11: ảnh rỗng")
-    return f"data:image/png;base64,{encoded.strip()}"
-
-
-async def screenshot_gui(environment: BaseEnvironment, timeout_sec: int) -> str:
-    """Lấy PNG từ API screenshot của desktop Chromium và trả về PNG data URL."""
-    command = (
-        'set -o pipefail; '
-        f'token="$(cat {shlex.quote(_GUI_TOKEN_PATH)})" && '
-        f'curl -fsS -H "Authorization: Bearer $token" {shlex.quote(_GUI_URL + "/v1/screenshot")} '
-        '| base64 -w0'
-    )
-    encoded = await _exec(environment, command, timeout_sec, "Không lấy được screenshot từ gui.local")
-    if not encoded.strip():
-        raise RuntimeError("Không lấy được screenshot từ gui.local: ảnh rỗng")
-    return f"data:image/png;base64,{encoded.strip()}"
-
-
-async def _gui_request(
-    environment: BaseEnvironment,
-    method: str,
-    path: str,
-    timeout_sec: int,
-    payload: dict[str, Any] | None = None,
-) -> str:
-    """Gửi request được task cho phép tới gui.local, dùng token trong container."""
-    if method not in {"GET", "POST"}:
-        raise ValueError(f"HTTP method không hỗ trợ: {method}")
-    url = _GUI_URL + path
-    parts = [
-        "set -o pipefail;",
-        f'token="$(cat {shlex.quote(_GUI_TOKEN_PATH)})" &&',
-        f"curl -sS -X {method} -H \"Authorization: Bearer $token\"",
-    ]
-    if payload is not None:
-        body = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
-        parts.append('-H "Content-Type: application/json"')
-        parts.append(f"--data-binary \"$(printf '%s' {shlex.quote(body)} | base64 -d)\"")
-    parts.append("-w '\\n__HTTP_STATUS__:%{http_code}'")
-    parts.append(shlex.quote(url))
-    response = await _exec(environment, " ".join(parts), timeout_sec, f"Request {method} {path} thất bại")
-    body, marker, status_text = response.rpartition("\n__HTTP_STATUS__:")
-    if not marker:
-        raise RuntimeError(f"Request {method} {path}: không đọc được HTTP status")
-    if not status_text.startswith("2"):
-        detail = body.strip() or "không có response body"
-        raise RuntimeError(f"Request {method} {path} trả HTTP {status_text}: {detail}")
-    return body
-
-
-async def action_gui(
-    environment: BaseEnvironment, action: dict[str, Any], timeout_sec: int
-) -> str:
-    """Gửi một action JSON theo protocol của desktop Chromium task."""
-    _validate_action(action)
-    # GUI API calls its discriminator `type`; the internal/tool protocol uses `action`.
-    payload = {"type": action["action"], **{key: value for key, value in action.items() if key != "action"}}
-    response = await _gui_request(environment, "POST", "/v1/action", timeout_sec, payload)
-    return response.strip() or "Đã gửi action tới gui.local."
-
-
-def _number(action: dict[str, Any], field: str) -> int:
-    value = action.get(field)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"action.{field} phải là số")
-    return int(value)
-
-
-async def action_x11(
-    environment: BaseEnvironment, action: dict[str, Any], timeout_sec: int
-) -> str:
-    """Chuyển action chuẩn nội bộ thành lệnh xdotool trên DISPLAY=:99.
-
-    Payload tọa độ: click/double_click {x,y[,button]}, 
-    drag {from_x,from_y,to_x,to_y},
-    scroll {x,y,direction,amount}. 
-    type dùng {text}; key dùng {key}; wait dùng {ms}.
-    """
-    name = _validate_action(action)
-    button = action.get("button", "left")
-    buttons = {"left": 1, "middle": 2, "right": 3}
-
-    if name in {"click", "double_click"}:
-        x, y = _number(action, "x"), _number(action, "y")
-        if button not in buttons:
-            raise ValueError("button phải là left, middle hoặc right")
-        count = 2 if name == "double_click" else 1
-        command = f"DISPLAY=:99 xdotool mousemove {x} {y} click --repeat {count} {buttons[button]}"
-
-    elif name == "drag":
-        x1, y1 = _number(action, "from_x"), _number(action, "from_y")
-        x2, y2 = _number(action, "to_x"), _number(action, "to_y")
-        if button not in buttons:
-            raise ValueError("button phải là left, middle hoặc right")
-        command = (
-            f"DISPLAY=:99 xdotool mousemove {x1} {y1} mousedown {buttons[button]} "
-            f"mousemove --sync {x2} {y2} mouseup {buttons[button]}"
-        )
-
-    elif name == "type":
-        text = action.get("text")
-        if not isinstance(text, str):
-            raise ValueError("action.text phải là chuỗi")
-        command = f"DISPLAY=:99 xdotool type --clearmodifiers --delay 1 -- {shlex.quote(text)}"
-
-    elif name == "key":
-        key = action.get("key")
-        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_+.-]+", key):
-            raise ValueError("action.key chứa ký tự không hợp lệ")
-        command = f"DISPLAY=:99 xdotool key {shlex.quote(key)}"
-        
-    elif name == "scroll":
-        x, y = _number(action, "x"), _number(action, "y")
-        direction = action.get("direction")
-        button_id = {"up": 4, "down": 5, "left": 6, "right": 7}.get(direction)
-        amount = _number(action, "amount")
-        if button_id is None or not 1 <= amount <= 20:
-            raise ValueError("scroll cần direction up/down/left/right và amount từ 1 đến 20")
-        command = f"DISPLAY=:99 xdotool mousemove {x} {y} click --repeat {amount} {button_id}"
-    else:  # wait
-        milliseconds = _number(action, "ms")
-        if not 0 <= milliseconds <= min(timeout_sec, 30) * 1000:
-            raise ValueError("wait.ms vượt giới hạn cho phép")
-        command = f"sleep {milliseconds / 1000:.3f}"
-
-    output = await _exec(environment, command, timeout_sec, f"Action X11 {name} thất bại")
-    return output.strip() or f"Đã thực hiện action X11: {name}."
+    async def computer_action(self, actions: list[Action]) -> ToolResult:
+        """Run the actions in order, stop at the first error, and return one screenshot. No actions: only look."""
+        report, point = [], None
+        if self.size is None:
+            self.last_image = await self.look()
+        for number, action in enumerate(actions, 1):
+            try:
+                await self.container.run(self.screen.action_command(self.to_pixels(action)))
+            except (CommandError, KeyError, TypeError, ValueError) as error:
+                report.append(f"{number}. LỖI {type(error).__name__}: {error}. Các thao tác sau chưa chạy.")
+                break
+            report.append(f"{number}. {action['type']}: xong")
+            point = action.get("at", point)
+        if actions:
+            await self.container.run(f"sleep {self.SETTLE_SECONDS}")
+        previous, image = self.last_image, await self.look()
+        self.last_image = image
+        if actions and image == previous:
+            report.append("MÀN HÌNH KHÔNG ĐỔI: thao tác chưa có tác dụng, đừng lặp lại y hệt.")
+            if point:
+                report.append(f"Vòng đỏ trên ảnh là chỗ vừa bấm {point}. Nếu lệch khỏi nút thì chỉnh tọa độ.")
+                image = await self.look(point)
+        return ToolResult("\n".join([*report, "Ảnh màn hình hiện tại ở tin nhắn kế tiếp."]), [image])
