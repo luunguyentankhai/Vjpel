@@ -83,6 +83,15 @@ async def _gui_request(
     return await _exec(environment, " ".join(parts), timeout_sec, f"Request {method} {path} thất bại")
 
 
+async def action_gui(
+    environment: BaseEnvironment, action: dict[str, Any], timeout_sec: int
+) -> str:
+    """Gửi một action JSON theo protocol của desktop Chromium task."""
+    _validate_action(action)
+    response = await _gui_request(environment, "POST", "/v1/action", timeout_sec, action)
+    return response.strip() or "Đã gửi action tới gui.local."
+
+
 def _number(action: dict[str, Any], field: str) -> int:
     value = action.get(field)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
