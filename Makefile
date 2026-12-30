@@ -13,7 +13,7 @@ SANDBOX := --rm -i --network none --read-only --user 65534:65534 \
 	-e LITELLM_LOCAL_MODEL_COST_MAP=True --entrypoint python
 
 .DEFAULT_GOAL := help
-.PHONY: help setup check doctor tasks oracle terminus run examples batch resume pack submission need-id
+.PHONY: help setup check check-docs doctor tasks oracle terminus run examples batch resume pack submission need-id
 
 help: ## Show this help
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / {printf "  make %-10s %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -25,6 +25,9 @@ setup: ## Install track2 into .venv
 
 check: ## Check the harness offline with a fake model (no tokens)
 	.venv/bin/python -m vjpel.selfcheck
+
+check-docs: ## Read every task document in the offline base image (needs Docker, no tokens)
+	.venv/bin/python -m scripts.check_documents
 
 doctor: ## Check Docker, images, gateway and models
 	$(TRACK2) doctor
