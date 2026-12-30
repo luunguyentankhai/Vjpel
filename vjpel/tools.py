@@ -3,7 +3,8 @@
 import json
 import shlex
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from harbor.environments.base import BaseEnvironment
@@ -14,12 +15,13 @@ from vjpel.computer_use.desktop import (
     screenshot_gui,
     screenshot_x11,
 )
+from vjpel.web_tools import WEB_SCHEMAS, register_web_tools
 
 
 @dataclass
 class ToolResult:
     text: str
-    image_url: str | None = None
+    image_urls: list[str] = field(default_factory=list)
     done: bool = False
 
 
@@ -48,10 +50,25 @@ SCHEMAS = [
         '\'{"action":"click","x":100,"y":200}\'.',
         action="JSON action cần thực hiện",
     ),
+    *WEB_SCHEMAS,
     schema(
         "view_image",
-        "Xem một file ảnh trong container. PDF scan: đổi sang ảnh bằng pdftoppm trước.",
+        "Xem một file ảnh trong container. PDF scan: đổi sang ảnh bằng pdftoppm hoặc read_doc trước.",
         path="đường dẫn ảnh",
+    ),
+    schema(
+        "read_pdf",
+        "Đọc PDF. Trang có chữ trả về chữ, trang scan trả về ảnh (tối đa 3 ảnh mỗi lượt).",
+        path="đường dẫn PDF",
+        pages='trang cần đọc: "" là tất cả, "3", hoặc "2-5"',
+        mode='"auto"; dùng "image" khi chữ trích ra bị lỗi, thiếu, hoặc trang có dấu, chữ viết tay',
+    ),
+    schema(
+        "read_excel",
+        "Đọc file .xlsx kèm địa chỉ ô, công thức, ô gộp, dòng ẩn. Sau đó sửa hoặc tạo file bằng Python openpyxl.",
+        path="đường dẫn file .xlsx",
+        sheet='tên sheet, "" là tất cả',
+        start_row='dòng bắt đầu, thường là "1"',
     ),
     schema("finish", "Kết thúc bài. Chỉ gọi khi đã mở lại kết quả và kiểm tra đủ.", summary="đã làm và đã kiểm những gì"),
 ]
@@ -81,13 +98,18 @@ class Toolbox:
         if desktop_backend not in {None, "x11", "gui"}:
             raise ValueError(f"Desktop backend không hỗ trợ: {desktop_backend!r}")
         self.desktop_backend = desktop_backend
+        from vjpel.documents import read_excel, read_pdf  # here because documents.py imports this module
+
         self.handlers = {
             "run_shell": self.run_shell,
             "view_image": self.view_image,
+            "read_pdf": partial(read_pdf, self),
+            "read_excel": partial(read_excel, self),
             "computer_screenshot": self.computer_screenshot,
             "computer_action": self.computer_action,
             "finish": self.finish,
         }
+        register_web_tools(self, clip, ToolResult)
 
     async def call(self, name: str, arguments: str) -> ToolResult:
         """Run one tool call. Errors go back to the model as text so that it can correct itself."""
@@ -140,7 +162,7 @@ class Toolbox:
 
         return ToolResult(
             f"Đã chụp màn hình bằng backend {self.desktop_backend}.",
-            image_url=image_url,
+            image_urls=[image_url],
         )
 
     async def computer_action(self, action: Any = None, **arguments: Any) -> ToolResult:
@@ -192,12 +214,13 @@ class Toolbox:
         return ToolResult(f"[exit {result.return_code}]\n{clip(output, self.max_output)}")
 
     async def view_image(self, path: str) -> ToolResult:
-        # Shrinks large images: the gateway charges about 1 token per 1024 pixels.
-        command = f"set -o pipefail; convert {shlex.quote(path)} -resize '1600x1600>' png:- 2>/dev/null | base64 -w0"
+        # Shrinks large images when ImageMagick convert is available; falls back to raw base64.
+        q = shlex.quote(path)
+        command = f"(convert {q} -resize '2000x2000>' png:- 2>/dev/null || cat {q}) | base64 -w0"
         result = await self.environment.exec(command, timeout_sec=self._timeout())
         if result.return_code != 0 or not result.stdout:
             return ToolResult(f"LỖI: không đọc được ảnh {path}")
-        return ToolResult(f"Ảnh {path} ở tin nhắn kế tiếp.", image_url=f"data:image/png;base64,{result.stdout.strip()}")
+        return ToolResult(f"Ảnh {path} ở tin nhắn kế tiếp.", image_urls=[f"data:image/png;base64,{result.stdout.strip()}"])
 
     async def finish(self, summary: str) -> ToolResult:
         return ToolResult("Đã ghi nhận.", done=True)

@@ -15,14 +15,16 @@ from vjpel.config import Config
 from vjpel.llm import LLM, DeadlineReached
 from vjpel.tools import SCHEMAS, Toolbox
 from vjpel.computer_use.desktop import detect_desktop_backend
+from vjpel.web_tools import WEB_PROMPT, setup_web_tools
 
-SYSTEM_PROMPT = """Bạn làm việc văn phòng trong một máy Linux, chỉ thao tác qua công cụ.
-1. Đọc hết đề và mọi tài liệu đề nhắc tới trước khi làm. Quy chế mỗi bài một khác.
-2. PDF không ra chữ thì đổi sang ảnh bằng pdftoppm rồi dùng view_image.
-3. Tính toán bằng Python, không tính nhẩm.
-4. Bài thao tác trên màn hình: chỉ dùng ảnh chụp, chuột và bàn phím, không tìm đường vòng vào dữ liệu phía sau.
-5. Chỉ làm đúng phạm vi đề cho. Việc không hoàn tác được thì kiểm tra lại trước khi làm.
-6. Mở lại kết quả để kiểm tra, đạt hết yêu cầu mới gọi finish."""
+SYSTEM_PROMPT = f"""Bạn làm việc văn phòng trong một máy Linux, chỉ thao tác qua công cụ.
+1. Đọc hết đề và mọi tài liệu đề nhắc tới trước khi làm. Quy chế mỗi bài một khác. Đọc PDF bằng `read_pdf`, XLSX bằng `read_excel`, DOCX/XML/CSV bằng `read_doc`.
+2. PDF scan: `read_pdf` tự trả về ảnh. Chữ trích ra bị lỗi hoặc thiếu thì gọi lại với mode="image".
+3. {WEB_PROMPT}
+4. Tính toán bằng Python, không tính nhẩm. Giữ số 0 ở đầu mã hóa đơn/phiếu.
+5. Bài thao tác trên màn hình: chỉ dùng ảnh chụp, chuột và bàn phím, không tìm đường vòng vào dữ liệu phía sau.
+6. Chỉ làm đúng phạm vi đề cho. Việc không hoàn tác được thì kiểm tra lại 2 lần trước khi làm.
+7. Mở lại kết quả (cả web lẫn `/app/output/`) để kiểm tra, đạt hết yêu cầu mới gọi `finish`."""
 
 
 def trim_history(messages: list[dict[str, Any]], max_chars: int, max_images: int) -> None:
@@ -56,7 +58,7 @@ class VjpelAgent(BaseAgent):
         return "0.1.0"
 
     async def setup(self, environment: BaseEnvironment) -> None:
-        pass
+        await setup_web_tools(environment)
 
     def save_trajectory(self, steps: list[dict[str, Any]]) -> None:
         """Required after every step: a run without trajectory.json is invalid."""
@@ -126,10 +128,13 @@ class VjpelAgent(BaseAgent):
             done = False
             for call in calls:
                 result = await toolbox.call(call["function"]["name"], call["function"]["arguments"])
+                # Images over the limit would be trimmed before the model ever sees them.
+                if result.image_urls and len(images) + len(result.image_urls) > cfg.max_images:
+                    result.text = f"CHƯA XEM: quá {cfg.max_images} ảnh một lượt. Gọi lại ở lượt sau."
+                else:
+                    images.extend(result.image_urls)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result.text})
                 step["tool_results"].append(result.text)
-                if result.image_url:
-                    images.append(result.image_url)
                 done = done or result.done
             # Images go after all tool replies: each tool_call_id must be answered first.
             for url in images:

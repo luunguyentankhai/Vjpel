@@ -1,0 +1,73 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "web_get",
+      "description": "Gửi HTTP GET tới URL nội bộ (tự đính kèm cookie /app/.session và mã hóa URL tiếng Việt). Trang HTML trả về text gọn, form, link và danh sách script JS; file nhị phân (PDF/ảnh/XLSX/ZIP) tự lưu về /tmp/_web_downloads/.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "URL đầy đủ, ví dụ http://shop.local:8080/admin"
+          }
+        },
+        "required": ["url"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "web_post",
+      "description": "Gửi HTTP POST/PUT/DELETE tới URL nội bộ (tự đính kèm cookie /app/.session) để nộp form hoặc gọi API.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "URL action của form hoặc API"
+          },
+          "data": {
+            "type": "object",
+            "description": "Dict key-value của các trường form hoặc JSON body"
+          },
+          "method": {
+            "type": "string",
+            "description": "HTTP method (mặc định POST)"
+          },
+          "content_type": {
+            "type": "string",
+            "description": "'form' (mặc định) hoặc 'json'"
+          }
+        },
+        "required": ["url", "data"]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_doc",
+      "description": "Đọc tài liệu (.pdf, .xlsx, .docx, .xml, .csv, .txt). Nếu PDF là bản quét, tự render ra ảnh PNG để dùng view_image.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Đường dẫn tuyệt đối tới file trong container"
+          },
+          "page_start": {
+            "type": "integer",
+            "description": "Trang bắt đầu (tùy chọn cho PDF dài)"
+          },
+          "page_end": {
+            "type": "integer",
+            "description": "Trang kết thúc (tùy chọn cho PDF dài)"
+          }
+        },
+        "required": ["path"]
+      }
+    }
+  }
+]
