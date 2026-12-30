@@ -3,7 +3,8 @@
 import json
 import shlex
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from harbor.environments.base import BaseEnvironment
@@ -12,7 +13,7 @@ from harbor.environments.base import BaseEnvironment
 @dataclass
 class ToolResult:
     text: str
-    image_url: str | None = None
+    image_urls: list[str] = field(default_factory=list)
     done: bool = False
 
 
@@ -39,6 +40,20 @@ SCHEMAS = [
         "Xem một file ảnh trong container. PDF scan: đổi sang ảnh bằng pdftoppm trước.",
         path="đường dẫn ảnh",
     ),
+    schema(
+        "read_pdf",
+        "Đọc PDF. Trang có chữ trả về chữ, trang scan trả về ảnh (tối đa 3 ảnh mỗi lượt).",
+        path="đường dẫn PDF",
+        pages='trang cần đọc: "" là tất cả, "3", hoặc "2-5"',
+        mode='"auto"; dùng "image" khi chữ trích ra bị lỗi, thiếu, hoặc trang có dấu, chữ viết tay',
+    ),
+    schema(
+        "read_excel",
+        "Đọc file .xlsx kèm địa chỉ ô, công thức, ô gộp, dòng ẩn. Sau đó sửa hoặc tạo file bằng Python openpyxl.",
+        path="đường dẫn file .xlsx",
+        sheet='tên sheet, "" là tất cả',
+        start_row='dòng bắt đầu, thường là "1"',
+    ),
     schema("finish", "Kết thúc bài. Chỉ gọi khi đã mở lại kết quả và kiểm tra đủ.", summary="đã làm và đã kiểm những gì"),
 ]
 
@@ -57,7 +72,15 @@ class Toolbox:
         self.deadline = deadline
         self.shell_timeout = shell_timeout
         self.max_output = max_output
-        self.handlers = {"run_shell": self.run_shell, "view_image": self.view_image, "finish": self.finish}
+        from vjpel.documents import read_excel, read_pdf  # here because documents.py imports this module
+
+        self.handlers = {
+            "run_shell": self.run_shell,
+            "view_image": self.view_image,
+            "read_pdf": partial(read_pdf, self),
+            "read_excel": partial(read_excel, self),
+            "finish": self.finish,
+        }
 
     async def call(self, name: str, arguments: str) -> ToolResult:
         """Run one tool call. Errors go back to the model as text so that it can correct itself."""
@@ -83,7 +106,7 @@ class Toolbox:
         result = await self.environment.exec(command, timeout_sec=self._timeout())
         if result.return_code != 0 or not result.stdout:
             return ToolResult(f"LỖI: không đọc được ảnh {path}")
-        return ToolResult(f"Ảnh {path} ở tin nhắn kế tiếp.", image_url=f"data:image/png;base64,{result.stdout.strip()}")
+        return ToolResult(f"Ảnh {path} ở tin nhắn kế tiếp.", image_urls=[f"data:image/png;base64,{result.stdout.strip()}"])
 
     async def finish(self, summary: str) -> ToolResult:
         return ToolResult("Đã ghi nhận.", done=True)

@@ -17,7 +17,7 @@ from vjpel.tools import SCHEMAS, Toolbox
 
 SYSTEM_PROMPT = """Bạn làm việc văn phòng trong một máy Linux, chỉ thao tác qua công cụ.
 1. Đọc hết đề và mọi tài liệu đề nhắc tới trước khi làm. Quy chế mỗi bài một khác.
-2. PDF không ra chữ thì đổi sang ảnh bằng pdftoppm rồi dùng view_image.
+2. Đọc PDF bằng read_pdf, đọc Excel bằng read_excel.
 3. Tính toán bằng Python, không tính nhẩm.
 4. Bài thao tác trên màn hình: chỉ dùng ảnh chụp, chuột và bàn phím, không tìm đường vòng vào dữ liệu phía sau.
 5. Chỉ làm đúng phạm vi đề cho. Việc không hoàn tác được thì kiểm tra lại trước khi làm.
@@ -119,10 +119,13 @@ class VjpelAgent(BaseAgent):
             done = False
             for call in calls:
                 result = await toolbox.call(call["function"]["name"], call["function"]["arguments"])
+                # Images over the limit would be trimmed before the model ever sees them.
+                if result.image_urls and len(images) + len(result.image_urls) > cfg.max_images:
+                    result.text = f"CHƯA XEM: quá {cfg.max_images} ảnh một lượt. Gọi lại ở lượt sau."
+                else:
+                    images.extend(result.image_urls)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result.text})
                 step["tool_results"].append(result.text)
-                if result.image_url:
-                    images.append(result.image_url)
                 done = done or result.done
             # Images go after all tool replies: each tool_call_id must be answered first.
             for url in images:
