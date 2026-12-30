@@ -14,6 +14,8 @@ from openai.types.chat import ChatCompletion
 
 from vjpel.agent import VjpelAgent, trim_history
 from vjpel.llm import LLM
+from vjpel.web_helper import PageParser, WebClient
+from vjpel.web_tools import WEB_SCHEMAS
 
 
 def reply(step: int, *calls: tuple[str, str]) -> ChatCompletion:
@@ -103,7 +105,18 @@ def check_trim() -> None:
     assert sum(isinstance(m["content"], list) for m in messages) == 1
 
 
+def check_web_helper() -> None:
+    names = [s["function"]["name"] for s in WEB_SCHEMAS]
+    assert names == ["web_get", "web_post", "read_doc"]
+    encoded = WebClient.encode_url("http://erp.local:8080/admin/nhan-su/Trần Mỹ Linh?q=a b")
+    assert " " not in encoded and "%20" in encoded and "Tr%E1%BA%A7n" in encoded
+    parser = PageParser("http://shop.local:8080/")
+    parser.feed('<html><head><script src="/static/app.js"></script></head><body><a href="/x">X</a></body></html>')
+    assert parser.scripts == ["http://shop.local:8080/static/app.js"]
+
+
 if __name__ == "__main__":
     check_trim()
+    check_web_helper()
     asyncio.run(check_loop())
     print("OK")

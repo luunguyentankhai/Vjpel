@@ -10,66 +10,18 @@ from harbor.environments.base import BaseEnvironment
 
 HELPER_SRC = Path(__file__).with_name("web_helper.py")
 HELPER_DST = "/tmp/_wh.py"
+SCHEMAS_PATH = Path(__file__).with_name("web_schemas.json")
 
 WEB_PROMPT = (
     "Bài web/hộp thư: dùng `web_get`/`web_post` (tự gửi cookie `/app/.session`). "
     "Tệp đính kèm trên web/thư (`/files/...`, `/attachments/...`) là URL HTTP trên web server — "
     "tải bằng `web_get` rồi đọc bằng `read_doc`/`view_image`. "
-    "Với trang nhiều phân trang, có thể gom dữ liệu bằng 1 script Python trong `run_shell`."
+    "Nếu trang là SPA có mục SCRIPTS (như `app.js`), tải file JS và grep `/api/` trong 1 bước thay vì đoán endpoint. "
+    "Với bài nhiều mục/nhiều trang, lưu dữ liệu đã đọc và bảng quyết định ra `/tmp/notes.json`, "
+    "và gom nhiều lần đọc API/trang vào 1 script Python trong `run_shell` để không bị lặp bước."
 )
 
-WEB_SCHEMAS: list[dict[str, Any]] = [
-    {
-        "type": "function",
-        "function": {
-            "name": "web_get",
-            "description": (
-                "Gửi HTTP GET tới URL nội bộ (tự đính kèm cookie /app/.session). "
-                "Trang HTML trả về text gọn, form và link; file nhị phân (PDF/ảnh/XLSX/ZIP) tự lưu về /tmp/_web_downloads/."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string", "description": "URL đầy đủ, ví dụ http://shop.local:8080/admin"},
-                },
-                "required": ["url"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "web_post",
-            "description": "Gửi HTTP POST/PUT/DELETE tới URL nội bộ (tự đính kèm cookie /app/.session) để nộp form hoặc gọi API.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string", "description": "URL action của form hoặc API"},
-                    "data": {"type": "object", "description": "Dict key-value của các trường form hoặc JSON body"},
-                    "method": {"type": "string", "description": "HTTP method (mặc định POST)"},
-                    "content_type": {"type": "string", "description": "'form' (mặc định) hoặc 'json'"},
-                },
-                "required": ["url", "data"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "read_doc",
-            "description": "Đọc tài liệu (.pdf, .xlsx, .docx, .xml, .csv, .txt). Nếu PDF là bản quét, tự render ra ảnh PNG để dùng view_image.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Đường dẫn tuyệt đối tới file trong container"},
-                    "page_start": {"type": "integer", "description": "Trang bắt đầu (tùy chọn cho PDF dài)"},
-                    "page_end": {"type": "integer", "description": "Trang kết thúc (tùy chọn cho PDF dài)"},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-]
+WEB_SCHEMAS: list[dict[str, Any]] = json.loads(SCHEMAS_PATH.read_text(encoding="utf-8"))
 
 
 async def setup_web_tools(environment: BaseEnvironment) -> None:
