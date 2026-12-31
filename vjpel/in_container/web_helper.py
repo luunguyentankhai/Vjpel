@@ -96,7 +96,7 @@ class PageParser(HTMLParser):
                     "tag": "input",
                     "type": ad.get("type", "text"),
                     "name": ad.get("name", ""),
-                    "value": ad.get("value", ""),
+                    "value": ad.get("value", "on" if ad.get("type") in ("checkbox", "radio") else ""),
                     "checked": "checked" in ad,
                     "required": "required" in ad,
                     "placeholder": ad.get("placeholder", ""),
@@ -109,6 +109,7 @@ class PageParser(HTMLParser):
                     "options": [],
                 }
             elif t == "option" and self._cur_select is not None:
+                self._end_option()  # </option> is optional in HTML
                 self._cur_option = {
                     "value": ad.get("value", ""),
                     "selected": "selected" in ad,
@@ -127,6 +128,18 @@ class PageParser(HTMLParser):
                     "name": ad.get("name", ""),
                     "value": ad.get("value", ""),
                 })
+
+    def _end_option(self) -> None:
+        if self._cur_option is None or self._cur_select is None:
+            return
+        label = " ".join("".join(self._cur_option["label_parts"]).split())
+        val = self._cur_option["value"] if self._cur_option["value"] != "" else label
+        self._cur_select["options"].append({
+            "value": val,
+            "label": label,
+            "selected": self._cur_option["selected"],
+        })
+        self._cur_option = None
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -151,16 +164,9 @@ class PageParser(HTMLParser):
             self.in_cell = False
             self.text_parts.append(" | ")
 
-        if t == "option" and self._cur_option is not None and self._cur_select is not None:
-            label = " ".join("".join(self._cur_option["label_parts"]).split())
-            val = self._cur_option["value"] if self._cur_option["value"] != "" else label
-            self._cur_select["options"].append({
-                "value": val,
-                "label": label,
-                "selected": self._cur_option["selected"],
-            })
-            self._cur_option = None
-        elif t == "select" and self._cur_select is not None and self._cur_form is not None:
+        if t in ("option", "select"):
+            self._end_option()
+        if t == "select" and self._cur_select is not None and self._cur_form is not None:
             self._cur_form["fields"].append(self._cur_select)
             self._cur_select = None
         elif t == "textarea" and self._cur_textarea is not None and self._cur_form is not None:

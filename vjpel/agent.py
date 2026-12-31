@@ -13,7 +13,7 @@ from harbor.models.agent.context import AgentContext
 
 from vjpel.computer_use.desktop import find_screen
 from vjpel.config import Config
-from vjpel.container import Container
+from vjpel.container import Container, ToolResult
 from vjpel.llm import LLM, DeadlineReached
 from vjpel.tools import Toolbox
 
@@ -78,6 +78,15 @@ class VjpelAgent(BaseAgent):
         short = json.dumps({"đã lược bớt": arguments[:keep]}, ensure_ascii=False)
         return {**call, "function": {**call["function"], "arguments": short}}
 
+    @staticmethod
+    def valid_call(call: dict[str, Any]) -> dict[str, Any]:
+        """A copy safe to send back: arguments cut off by max_tokens are not JSON and the gateway may reject them."""
+        try:
+            json.loads(call["function"]["arguments"] or "{}")
+        except json.JSONDecodeError:
+            return {**call, "function": {**call["function"], "arguments": "{}"}}
+        return call
+
     def save_trajectory(self, steps: list[dict[str, Any]]) -> None:
         """Required after every step: a run without trajectory.json is invalid."""
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -132,7 +141,10 @@ class VjpelAgent(BaseAgent):
                 context.n_output_tokens += response.usage.completion_tokens
 
             # Reasoning stays in the trajectory but is not sent back, to save context.
-            messages.append({key: value for key, value in message.items() if key != "reasoning_content"})
+            sendable = {key: value for key, value in message.items() if key != "reasoning_content"}
+            if sendable.get("tool_calls"):
+                sendable["tool_calls"] = [self.valid_call(call) for call in sendable["tool_calls"]]
+            messages.append(sendable)
             calls = message.get("tool_calls") or []
             if not calls:
                 reminder = "Hãy gọi một công cụ. Nếu đã xong và đã kiểm tra, gọi finish."
@@ -142,7 +154,12 @@ class VjpelAgent(BaseAgent):
             images: list[str] = []
             done = False
             for call in calls:
-                result = await toolbox.call(call["function"]["name"], call["function"]["arguments"])
+                name = call["function"]["name"]
+                if name == "finish" and len(calls) > 1:
+                    # The model has not seen the other results yet, so it cannot have checked them.
+                    result = ToolResult("CHƯA KẾT THÚC: xem kết quả các công cụ khác rồi gọi finish một mình.")
+                else:
+                    result = await toolbox.call(name, call["function"]["arguments"])
                 # Images over the limit would be trimmed before the model ever sees them.
                 if result.image_urls and len(images) + len(result.image_urls) > cfg.max_images:
                     limit = f"quá {cfg.max_images} ảnh một lượt"

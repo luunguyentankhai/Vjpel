@@ -46,7 +46,7 @@ class HttpScreen:
     def is_bypass(self, command: str) -> bool:
         host = re.escape(self.base_url.split("/")[2].split(":")[0])
         places = rf"{host}|{re.escape(self.token_path)}|/etc/hosts"
-        return bool(re.search(rf"{places}|\b(curl|wget|urllib|requests)\b", command))
+        return bool(re.search(rf"{places}|\b(curl|wget|urllib|import requests|requests\.\w+\()", command))
 
 
 class X11Screen:
@@ -56,6 +56,10 @@ class X11Screen:
     # Names used by the action protocol -> X keysyms. Other keys (letters, F1...) have the same name.
     KEYSYMS = {
         "enter": "Return",
+        "return": "Return",
+        "escape": "Escape",
+        "space": "space",
+        "win": "super",
         "tab": "Tab",
         "esc": "Escape",
         "backspace": "BackSpace",
@@ -81,7 +85,7 @@ class X11Screen:
     def action_command(self, action: Action) -> str:
         kind = action["type"]
         if kind == "wait":
-            return f"sleep {float(action['seconds'])}"
+            return f"sleep {min(10.0, max(0.0, float(action['seconds'])))}"
         return f"DISPLAY={self.display} xdotool {self._xdotool(kind, action)}"
 
     def is_bypass(self, command: str) -> bool:
@@ -100,6 +104,8 @@ class X11Screen:
         move = f"mousemove {int(action['x'])} {int(action['y'])}"
         if kind == "scroll":
             dy = int(action["dy"])
+            if not dy:
+                raise ValueError("dy phải khác 0")
             return f"{move} click --repeat {abs(dy)} {5 if dy > 0 else 4}"
         button = self.BUTTONS[action.get("button", "left")]
         if kind == "drag":

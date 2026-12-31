@@ -3,7 +3,7 @@
 import shlex
 from pathlib import Path
 
-from vjpel.container import CommandError, Container, ToolResult
+from vjpel.container import Container, ToolResult
 
 
 class DocumentTools:
@@ -45,7 +45,7 @@ class DocumentTools:
                 continue
             try:
                 result = await self.read_doc(str(path))
-            except CommandError:  # the model can still open it and see the error itself
+            except Exception:  # also timeouts and broken files; the model can still open it and see the error itself
                 continue
             if result.image_urls or "CÒN NỮA" in result.text or size + len(result.text) > self.MAX_PRELOAD:
                 continue

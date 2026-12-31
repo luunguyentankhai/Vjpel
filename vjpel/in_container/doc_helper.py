@@ -26,6 +26,7 @@ class Printer:
 
 def print_xlsx(path: Path, only: str, start: int, printer: Printer) -> None:
     import openpyxl  # installed by Container.install; the other formats do not need it
+    from openpyxl.utils import get_column_letter
 
     formulas = openpyxl.load_workbook(path)
     values = openpyxl.load_workbook(path, data_only=True)
@@ -37,7 +38,8 @@ def print_xlsx(path: Path, only: str, start: int, printer: Printer) -> None:
         print(f"\n## {sheet.title}")
         if sheet.merged_cells.ranges:
             print("Ô gộp:", ", ".join(sorted(map(str, sheet.merged_cells.ranges))))
-        if hidden := [k for k, d in sheet.column_dimensions.items() if d.hidden]:
+        spans = [(d.min, d.max) for d in sheet.column_dimensions.values() if d.hidden]
+        if hidden := [get_column_letter(i) for low, high in sorted(spans) for i in range(low, min(high, sheet.max_column) + 1)]:
             print("Cột ẩn từ:", ", ".join(hidden))
         for row in sheet.iter_rows(min_row=start):
             filled = [c for c in row if c.value is not None or c.comment]
