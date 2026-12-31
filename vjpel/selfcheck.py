@@ -6,6 +6,7 @@ import inspect
 import io
 import json
 import os
+import shlex
 import tempfile
 import threading
 import time
@@ -23,15 +24,17 @@ from harbor.models.agent.context import AgentContext
 from openai.types.chat import ChatCompletion
 
 from vjpel.agent import VjpelAgent
-from vjpel.computer_use.desktop import HttpScreen, X11Screen, find_screen
+from vjpel.computer_use.desktop import DesktopTools, HttpScreen, X11Screen, find_screen
 from vjpel.config import Config
 from vjpel.container import Container
 from vjpel.documents import DocumentTools
 from vjpel.in_container import doc_helper
+from vjpel.in_container.vietnamese import decode
 from vjpel.in_container.web_helper import PageParser, WebClient
 from vjpel.llm import LLM, DeadlineReached
 from vjpel.tools import Toolbox
 
+ROUND_2_MODELS = "x/v-flash,x/v-swift,x/v-pro"  # the order of the round 2 grader
 GUI_TASK = "Mở http://desk.example:9000 (token ở /run/desk_token), GET http://desk.example:9000/v1/screenshot"
 
 
@@ -57,7 +60,7 @@ class FakeEnvironment:
     """Records commands. `outputs` maps a piece of the command to its stdout, or to an exit code when it is an int."""
 
     def __init__(self, **outputs: str | int) -> None:
-        self.outputs = {"base64": "aGk=", "identify": "1280 720", **outputs}
+        self.outputs = {"base64": "aGk=", "identify": "1280 720", "check_output": "", **outputs}
         self.uploaded: list[str] = []
         self.commands: list[str] = []
 
@@ -65,6 +68,8 @@ class FakeEnvironment:
         self.uploaded.append(target_path)
 
     async def exec(self, command: str, timeout_sec: int | None = None) -> ExecResult:
+        if command.startswith("timeout "):  # added by Container.exec
+            command = shlex.split(command)[-1]
         self.commands.append(command)
         output = next((out for piece, out in self.outputs.items() if piece in command), "hello")
         if isinstance(output, int):
@@ -86,8 +91,10 @@ def test_loop() -> None:
         reply(5, ("finish", '{"summary": "ok"}')),
     ]
     sent: list[list[dict]] = []
+    models: set[str] = set()
 
     async def fake_chat(self: LLM, messages: list[dict], deadline: float, **params: object) -> ChatCompletion:
+        models.add(self.next_model())
         sent.append(json.loads(json.dumps(messages)))
         return replies[len(sent) - 1]
 
@@ -97,31 +104,55 @@ def test_loop() -> None:
         tempfile.TemporaryDirectory() as folder,
         patch.object(LLM, "chat", fake_chat),
         patch.object(VjpelAgent, "model_connection", SimpleNamespace(resolved_base_url="http://fake", api_key="fake")),
-        patch.dict(os.environ, {"VNPTAI_MODELS": "x/one,x/two"}),
+        patch.dict(os.environ, {"VNPTAI_MODELS": ROUND_2_MODELS}),
     ):
-        agent = VjpelAgent(logs_dir=Path(folder), model_name="openai/x/one")
+        agent = VjpelAgent(logs_dir=Path(folder), model_name="openai/x/v-flash")
         asyncio.run(agent.setup(environment))
         asyncio.run(agent.run("task", environment, context))
         steps = json.loads((Path(folder) / "trajectory.json").read_text(encoding="utf-8"))["steps"]
+        sent_before, sent[:] = sent[:], []
+        agent.config = Config(max_steps=4, warning_steps=2)
+        asyncio.run(agent.run("task", environment, AgentContext()))
+        warnings = [[m["role"] for m in messages if "SẮP HẾT GIỜ" in str(m.get("content"))] for messages in sent]
+        assert warnings == [[], [], ["tool"], ["tool"]], "one warning, when 2 steps are left"
+        sent[:] = []
+        replies[0] = reply(1, *[("run_shell", json.dumps({"command": f"cat {n}"})) for n in range(4)])
+        agent.config = Config(max_steps=2, max_history=2_000, max_turn=5_000)
+        asyncio.run(agent.run("task", FakeEnvironment(cat="x" * 4_000), AgentContext()))
+        outputs = [m["content"] for m in sent[1] if m["role"] == "tool"]
+        assert [text.count("x") > 3_000 for text in outputs] == [True, True, False, False], "nothing is cut unseen"
+        assert "CHƯA CHẠY" in outputs[2] and "CHƯA CHẠY" in outputs[3]
+        sent[:] = []
+        cut = reply(1)
+        cut.choices[0].finish_reason = "length"
+        cut.choices[0].message.reasoning_content = "a" * 9_000 + "KH-104"
+        replies[0] = cut
+        agent.config = Config(max_steps=2)
+        asyncio.run(agent.run("task", FakeEnvironment(), AgentContext()))
+        assert sent[1][-2]["content"].endswith("KH-104") and len(sent[1][-2]["content"]) < 2_000
+        assert "BỊ CẮT" in sent[1][-1]["content"] and "SẮP HẾT GIỜ" in sent[1][-1]["content"]
+        sent[:] = sent_before
 
     assert {Path(target).suffix for target in environment.uploaded} >= {".py", ".whl"}
     assert [step["response_id"] for step in steps] == ["r1", "r2", "r3", "r4", "r5"]
     assert "hello" in steps[0]["tool_results"][0]
-    assert "JSONDecodeError" in steps[1]["tool_results"][0]
+    assert "không phải JSON" in steps[1]["tool_results"][0]
     assert ["CHƯA GỬI ẢNH" in text for text in steps[2]["tool_results"]] == [False, False, False, True]
     assert [m["role"] for m in sent[1]] == ["system", "user", "assistant", "tool", "tool", "user"]
     assert context.n_input_tokens == 50
+    assert models == {"x/v-swift"}, "the model is chosen by name, not by its place in the list"
 
 
 def test_trim_history() -> None:
     messages = [{"role": "user", "content": "task"}]
     messages += [{"role": "tool", "tool_call_id": str(i), "content": "x" * 1000} for i in range(5)]  # no documents
+    messages.insert(4, {"role": "assistant", "tool_calls": [{"id": "3", "function": {"name": "a"}}]})
     messages += [{"role": "user", "content": [{"type": "image_url"}]} for _ in range(3)]
-    VjpelAgent.trim_history(messages, max_chars=2500, max_images=1)
-    assert len(messages) == 9 and messages[0]["content"] == "task"
-    assert messages[5]["content"] == "x" * 1000, "the newest tool output must stay"
+    VjpelAgent.trim_history(messages, max_chars=1500, max_images=1)
+    assert len(messages) == 10 and messages[0]["content"] == "task"
+    assert messages[5]["content"] == messages[6]["content"] == "x" * 1000, "all outputs of the newest turn must stay"
     assert messages[1]["content"] != "x" * 1000
-    assert sum(isinstance(m["content"], list) for m in messages) == 1
+    assert sum(isinstance(m.get("content"), list) for m in messages) == 1
 
 
 def test_trim_keeps_documents_longest() -> None:
@@ -144,19 +175,21 @@ def test_llm_rotates_models() -> None:
     asked, slept = [], []
     broken: set[str] = set()
 
-    async def create(**params: object) -> str:
+    answer = SimpleNamespace(choices=[SimpleNamespace(message="hi")])
+
+    async def create(**params: object) -> SimpleNamespace:
         asked.append((params["model"], params["extra_body"]))
         if params["model"] in broken:
             response = httpx.Response(429, request=httpx.Request("POST", "http://x"))
             raise openai.RateLimitError("limit", response=response, body=None)
-        return "answer"
+        return answer
 
     async def fake_sleep(seconds: float) -> None:
         slept.append(seconds)
 
     async def ask(times: int, budget: float) -> None:
         for _ in range(times):
-            assert await llm.chat([], time.monotonic() + budget) == "answer"
+            assert await llm.chat([], time.monotonic() + budget) is answer
 
     llm.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     with patch("vjpel.llm.asyncio.sleep", fake_sleep), patch.object(LLM, "ready_at", defaultdict(float)):
@@ -171,6 +204,11 @@ def test_llm_rotates_models() -> None:
         LLM.ready_at.clear()
         assert LLM("http://x", "k", "other/one,other/two", Config(), "two").next_model() == "other/two"
         assert LLM("http://x", "k", "other/one,other/two", Config(), "absent").next_model() == "other/one"
+        assert LLM("http://x", "k", ROUND_2_MODELS, Config(), Config.screen_model).next_model() == "x/v-pro"
+        main = LLM("http://x", "k", ROUND_2_MODELS, Config(), Config.main_model)
+        for expected_model in ("x/v-swift", "x/v-flash", "x/v-pro"):  # the main one, then the others when it fails
+            assert main.next_model() == expected_model
+            LLM.ready_at[expected_model] = time.monotonic() + 30
         LLM.ready_at["other/two"] = time.monotonic() + 9
         assert LLM("http://x", "k", "other/one,other/two", Config(), "two").next_model() == "other/one"
         for answered, expected in ((True, DeadlineReached), (False, openai.RateLimitError)):
@@ -192,9 +230,40 @@ def test_schemas_match_handlers() -> None:
             function = schema["function"]
             parameters = inspect.signature(box.handlers[function["name"]]).parameters
             names = list(function["parameters"]["properties"])
-            assert names[0] == "thought" and set(names[1:]) == set(parameters), function["name"]
+            assert names[0] == "thought" and set(names) - set(Toolbox.NOTES) == set(parameters), function["name"]
             assert function["parameters"]["required"][0] == "thought"
     assert "web_get" not in boxes[1].handlers and "computer_action" not in boxes[0].handlers
+
+
+def test_finish_checks_the_files_once() -> None:
+    box = make_toolbox(FakeEnvironment(check_output="a.csv: cột trống"))
+    first, second = (asyncio.run(box.call("finish", '{"summary": "ok"}')) for _ in range(2))
+    assert "a.csv" in first.text and not first.done and second.done
+    screen = make_toolbox(FakeEnvironment(), "Màn hình display `:7`")
+    first, second = (asyncio.run(screen.call("finish", "{}")) for _ in range(2))
+    assert "TỪNG bản ghi" in first.text and first.image_urls and not first.done and second.done
+    broken = make_toolbox(FakeEnvironment(check_output=1))
+    assert asyncio.run(broken.call("finish", "{}")).done, "a check that fails does not keep the task open"
+
+
+def test_wrong_calls_are_understood() -> None:
+    box = make_toolbox(FakeEnvironment())
+    for arguments in ('{"cmd": "a\nb"}', "```json\n{'command': 'a\\nb',}\n```", '{"arguments": {"command": "a\\nb"}}'):
+        assert box.parse("run_shell", arguments) == ({"command": "a\nb"}, []), arguments
+    assert box.parse("read_doc", '{"path": "a", "sheet": null, "x": 1}') == ({"path": "a"}, ["x"])
+    text = '<tool_call>{"name": "run_shell", "arguments": {"command": "ls"}}</tool_call>'
+    assert json.loads(box.calls_in_text(text)[0]["function"]["arguments"]) == {"command": "ls"}
+    normalize = DesktopTools.normalize
+    assert normalize({"action": "right_click", "x": 5, "y": 6}) == {"type": "click", "button": "right", "at": [5, 6]}
+    assert normalize({"type": "key", "keys": "ctrl+s"})["keys"] == ["ctrl+s"]
+    assert normalize({"type": "type", "keys": ["9.720.000"]}) == {"type": "type", "text": "9.720.000"}
+    assert normalize({"type": "key", "keys": ["ctrl", "a"], "at": [5, 6]}) == {"type": "key", "keys": ["ctrl", "a"]}
+    assert normalize({"type": "type", "text": "KH-1", "at": [5, 6]}) == {"type": "type", "text": "KH-1"}
+    assert normalize({"type": "key", "keys": ["ctrl", "minus"]})["keys"] == ["ctrl", "-"]
+    presses = DesktopTools.presses
+    assert [a["keys"] for a in presses({"type": "key", "keys": ["down", "enter"]})] == [["down"], ["enter"]]
+    assert len(presses({"type": "key", "keys": ["ctrl", "a"]})) == len(presses({"type": "click", "at": [1, 2]})) == 1
+    assert [DesktopTools.point(p) for p in ("[5, 6]", [0, 2, 10, 10], [0.5, 0.25])] == [[5, 6], [5, 6], [500, 250]]
 
 
 def test_repeated_calls_are_reported() -> None:
@@ -209,6 +278,10 @@ def test_repeated_calls_are_reported() -> None:
 
     assert asyncio.run(ask("ls", "ls", "pwd", "ls", "pwd")) == [0, 1, 0, 2, 1], "a new thought alone changes nothing"
 
+    box = make_toolbox(FakeEnvironment(cat="x" * 400))
+    results = [asyncio.run(box.call("run_shell", json.dumps({"command": c}))).text for c in ("cat a", "cat ./a")]
+    assert ["LẶP LẠI" in text for text in results] == [False, True], "the same long output from another command"
+
 
 def test_find_screen() -> None:
     gui = find_screen(GUI_TASK)
@@ -216,6 +289,7 @@ def test_find_screen() -> None:
     assert (gui.base_url, gui.token_path) == ("http://desk.example:9000/v1", "/run/desk_token")
     x11 = find_screen("Màn hình ảo (`DISPLAY=:7`), dùng `xdotool`")
     assert isinstance(x11, X11Screen) and x11.display == ":7"
+    assert find_screen("Màn hình display `:7`").display == ":7"
     assert find_screen("Trang http://shop.local:8080, cookie ở /app/.session") is None
 
 
@@ -252,8 +326,13 @@ def test_desktop_actions() -> None:
     assert "key --clearmodifiers ctrl+Return" in sent[1]
     assert "mousemove 0 360 click --repeat 3 4" in sent[2]
 
+    x11 = X11Screen(":7")
+    assert "ctrl+U0063 " in x11.action_command({"type": "key", "keys": ["Control+C"]})
+    assert "key --clearmodifiers Next " in x11.action_command({"type": "key", "keys": ["page_down"]})
+    assert "x11_keys.py" in x11.action_command({"type": "type", "text": "Ông"}), "accents need their own keys"
+
     environment = FakeEnvironment()
-    look = asyncio.run(make_toolbox(environment, GUI_TASK).call("computer_action", '{"actions": "[]"}'))
+    look = asyncio.run(make_toolbox(environment, GUI_TASK).call("computer_action", '{"seen": "NP-1", "actions": "[]"}'))
     assert len(look.image_urls) == 1 and "LỖI" not in look.text, "a list sent as a string is accepted"
 
     environment = FakeEnvironment(**{"/action": 22})
@@ -344,6 +423,14 @@ def test_web_client() -> None:
     rows = [" ".join(line.split()) for line in "".join(parser.text_parts).splitlines() if line.strip()]
     assert rows == ["Mã | Khách |", "1 2 | A |"]
     assert parser.tables == [[["Mã", "Khách"], ["1 2", "A"]]]
+
+    parser = PageParser("http://shop.local/kho")
+    parser.feed("<table><tr><td rowspan=2>A<td colspan=2>1<tr><td>2<td>3</table><form id=f></form><input form=f name=x>")
+    parser.close()
+    assert parser.tables == [[["A", "1", "1"], ["A", "2", "3"]]], "merged cells are repeated"
+    assert parser.forms[0]["fields"][0]["name"] == "x", "a field outside its form"
+    assert decode("Hà Nội".encode()) == decode(b"H\xe0 N\xf4\xf2i") == "Hà Nội", "UTF-8, then windows-1258"
+    assert decode("C«ng ty Hßa B×nh, Th\xad¬ng m¹i".encode("latin-1")) == "Công ty Hòa Bình, Thương mại", "TCVN3"
 
 
 if __name__ == "__main__":

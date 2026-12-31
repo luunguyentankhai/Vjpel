@@ -45,7 +45,10 @@ class Container:
 
     async def exec(self, command: str) -> ExecResult:
         timeout = max(1, min(self.shell_timeout, int(self.deadline - time.monotonic())))
-        return await self.environment.exec(command, timeout_sec=timeout)
+        # `timeout` ends the command inside the container and keeps what it printed. The limit of the environment only
+        # stops waiting: the old command would run on and could overwrite the files of the next one.
+        command = f"timeout -k 2 {timeout} bash -c {shlex.quote(command)}"
+        return await self.environment.exec(command, timeout_sec=timeout + 5)
 
     async def run(self, command: str) -> str:
         """Return stdout, or raise with everything the command printed."""

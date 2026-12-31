@@ -1,31 +1,57 @@
 """Runs INSIDE the task container: one HTTP request with the task's session cookie, answered as compact text.
 
-argv: session_path method url payload_json content_type(form|json)
+argv: session_path method url payload_json content_type(form|json) files_json
 Scripts written by the model may import WebClient to read the tables of many pages.
 """
 
 import json
+import mimetypes
 import re
 import sys
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from html.parser import HTMLParser
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent))  # when imported by the self-check
+from vietnamese import decode  # noqa: E402
 
-class CookieRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Preserve Cookie header across 301/302/303/307/308 redirects."""
 
-    def __init__(self, cookie: str) -> None:
-        super().__init__()
-        self._cookie = cookie
+class Redirects(urllib.request.HTTPRedirectHandler):
+    """Learns the cookies set by a redirect, as a login does, before following it."""
+
+    def __init__(self, client: "WebClient") -> None:
+        self.client = client
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None and self._cookie:
-            new_req.add_header("Cookie", self._cookie)
-        return new_req
+        self.client.learn_cookies(req.full_url, headers)
+        request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if request is not None:
+            request.add_header("Cookie", self.client.cookies(newurl))
+        return request
+
+
+class Table:
+    """The rows of one table. Merged cells are repeated, so a value stays under its own header."""
+
+    def __init__(self) -> None:
+        self.rows: list[list[str]] = []
+        self.cell: tuple[int, int, int] | None = None  # the open cell: start in text_parts, rowspan, colspan
+        self.below: dict[int, tuple[int, str]] = {}  # column -> rows still covered by a cell above, its text
+
+    def fill(self) -> list[str]:
+        """Add the cells that hang down into this place, and return them."""
+        row, added = self.rows[-1], []
+        while len(row) in self.below:
+            left, text = self.below.pop(len(row))
+            if left > 1:
+                self.below[len(row)] = (left - 1, text)
+            row.append(text)
+            added.append(text)
+        return added
 
 
 class PageParser(HTMLParser):
@@ -36,7 +62,7 @@ class PageParser(HTMLParser):
 
     def __init__(self, base_url: str) -> None:
         super().__init__(convert_charrefs=True)
-        self.base_url = base_url
+        self.page_url = self.base_url = base_url
         self.skip_depth = 0
         self.in_title = False
         self.title_parts: list[str] = []
@@ -47,19 +73,50 @@ class PageParser(HTMLParser):
         self._cur_href: str | None = None
         self._cur_link_text: list[str] = []
 
-        self.in_cell = False
-        self.tables: list[list[list[str]]] = []  # table, row, cell. ponytail: nested tables are not separated
-        self._cell_start = 0
+        self.tables: list[list[list[str]]] = []  # table, row, cell; a nested table is also listed on its own
+        self._open_tables: list[Table] = []
 
         self.forms: list[dict] = []
+        self._loose_fields: list[tuple[str, dict]] = []  # form id, field
         self._cur_form: dict | None = None
         self._cur_select: dict | None = None
         self._cur_option: dict | None = None
         self._cur_textarea: dict | None = None
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        t = tag.lower()
-        ad = {k.lower(): (v if v is not None else "") for k, v in attrs}
+    def _end_cell(self) -> None:
+        table = self._open_tables[-1] if self._open_tables else None
+        if table and table.cell:
+            start, rowspan, colspan = table.cell
+            text = " ".join("".join(self.text_parts[start:]).split())
+            for _ in range(colspan):
+                if rowspan > 1:
+                    table.below[len(table.rows[-1])] = (rowspan - 1, text)
+                table.rows[-1].append(text)
+            self.text_parts.append(" | " * colspan)
+            table.cell = None
+
+    def _end_row(self) -> None:
+        self._end_cell()
+        if self._open_tables and self._open_tables[-1].rows:
+            self.text_parts += [f"{text} | " for text in self._open_tables[-1].fill()]
+
+    def _add_field(self, form_id: str, field: dict) -> None:
+        if form_id:
+            self._loose_fields.append((form_id, field))
+        elif self._cur_form is not None:
+            self._cur_form["fields"].append(field)
+
+    def close(self) -> None:
+        super().close()
+        if self._cur_form is not None:
+            self.forms.append(self._cur_form)
+        for form_id, field in self._loose_fields:
+            for form in self.forms:
+                if form["id"] == form_id:
+                    form["fields"].append(field)
+
+    def handle_starttag(self, t: str, attrs: list[tuple[str, str | None]]) -> None:
+        ad = {k: (v if v is not None else "") for k, v in attrs}
 
         if t == "script" and ad.get("src"):
             self.scripts.append(urllib.parse.urljoin(self.base_url, ad["src"]))
@@ -72,62 +129,79 @@ class PageParser(HTMLParser):
 
         if t == "title":
             self.in_title = True
+        if t == "base" and ad.get("href"):
+            self.base_url = urllib.parse.urljoin(self.base_url, ad["href"])
+        if t == "meta" and ad.get("http-equiv", "").lower() == "refresh":
+            if target := re.search(r"url\s*=\s*['\"]?([^'\"]+)", ad.get("content", ""), re.IGNORECASE):
+                self.links.append(("TRANG TỰ CHUYỂN TỚI", urllib.parse.urljoin(self.base_url, target[1])))
+
+        table = self._open_tables[-1] if self._open_tables else None
+        if t == "tr":
+            self._end_row()  # </td> and </tr> are optional in HTML
+        elif t in ("td", "th"):
+            self._end_cell()
         if t in self.BLOCK_TAGS:
-            self.text_parts.append(" " if self.in_cell and t != "tr" else "\n")  # one table row = one line
+            in_cell = any(outer.cell for outer in self._open_tables)
+            self.text_parts.append(" " if in_cell and t != "tr" else "\n")  # one table row = one line
         if t == "table":
-            self.tables.append([])
-        if t == "tr" and self.tables:
-            self.tables[-1].append([])
-        if t in ("td", "th"):
-            self.in_cell = True
-            self._cell_start = len(self.text_parts)
+            self._open_tables.append(Table())
+            self.tables.append(self._open_tables[-1].rows)
+        elif t == "tr" and table:
+            table.rows.append([])
+        elif t in ("td", "th") and table:
+            if not table.rows:
+                table.rows.append([])
+            self.text_parts += [f"{text} | " for text in table.fill()]
+            spans = [int(ad[name]) if ad.get(name, "").isdecimal() else 1 for name in ("rowspan", "colspan")]
+            table.cell = (len(self.text_parts), *(max(1, min(span, 1000)) for span in spans))
 
         if t == "a" and "href" in ad:
             self._cur_href = urllib.parse.urljoin(self.base_url, ad["href"])
             self._cur_link_text = []
 
+        owner = ad.get("form", "")
         if t == "form":
-            action = urllib.parse.urljoin(self.base_url, ad.get("action", ""))
+            action = urllib.parse.urljoin(self.base_url, ad["action"]) if ad.get("action") else self.page_url
             method = (ad.get("method") or "GET").upper()
-            self._cur_form = {"action": action, "method": method, "fields": []}
-        elif self._cur_form is not None:
-            if t == "input":
-                self._cur_form["fields"].append({
-                    "tag": "input",
-                    "type": ad.get("type", "text"),
-                    "name": ad.get("name", ""),
-                    "value": ad.get("value", "on" if ad.get("type") in ("checkbox", "radio") else ""),
-                    "checked": "checked" in ad,
-                    "required": "required" in ad,
-                    "placeholder": ad.get("placeholder", ""),
-                })
-            elif t == "select":
-                self._cur_select = {
-                    "tag": "select",
-                    "name": ad.get("name", ""),
-                    "multiple": "multiple" in ad,
-                    "options": [],
-                }
-            elif t == "option" and self._cur_select is not None:
-                self._end_option()  # </option> is optional in HTML
-                self._cur_option = {
-                    "value": ad.get("value", ""),
-                    "selected": "selected" in ad,
-                    "label_parts": [],
-                }
-            elif t == "textarea":
-                self._cur_textarea = {
-                    "tag": "textarea",
-                    "name": ad.get("name", ""),
-                    "value_parts": [],
-                }
-            elif t == "button" and (ad.get("name") or ad.get("value")):
-                self._cur_form["fields"].append({
-                    "tag": "button",
-                    "type": ad.get("type", "submit"),
-                    "name": ad.get("name", ""),
-                    "value": ad.get("value", ""),
-                })
+            upload = "multipart" in ad.get("enctype", "").lower()
+            self._cur_form = {"id": ad.get("id"), "action": action, "method": method, "upload": upload, "fields": []}
+        elif t == "input":
+            self._add_field(owner, {
+                "tag": "input",
+                "type": ad.get("type", "text"),
+                "name": ad.get("name", ""),
+                "value": ad.get("value", "on" if ad.get("type") in ("checkbox", "radio") else ""),
+                "checked": "checked" in ad,
+                "required": "required" in ad,
+            })
+        elif t == "select":
+            self._cur_select = {
+                "tag": "select",
+                "name": ad.get("name", ""),
+                "options": [],
+                "owner": owner,
+            }
+        elif t == "option" and self._cur_select is not None:
+            self._end_option()  # </option> is optional in HTML
+            self._cur_option = {
+                "value": ad.get("value", ""),
+                "selected": "selected" in ad,
+                "label_parts": [],
+            }
+        elif t == "textarea":
+            self._cur_textarea = {
+                "tag": "textarea",
+                "name": ad.get("name", ""),
+                "value_parts": [],
+                "owner": owner,
+            }
+        elif t == "button" and (ad.get("name") or ad.get("value")):
+            self._add_field(owner, {
+                "tag": "button",
+                "type": ad.get("type", "submit"),
+                "name": ad.get("name", ""),
+                "value": ad.get("value", ""),
+            })
 
     def _end_option(self) -> None:
         if self._cur_option is None or self._cur_select is None:
@@ -141,8 +215,7 @@ class PageParser(HTMLParser):
         })
         self._cur_option = None
 
-    def handle_endtag(self, tag: str) -> None:
-        t = tag.lower()
+    def handle_endtag(self, t: str) -> None:
         if t in self.SKIP_TAGS:
             self.skip_depth = max(0, self.skip_depth - 1)
             return
@@ -159,18 +232,19 @@ class PageParser(HTMLParser):
             self._cur_link_text = []
 
         if t in ("td", "th"):
-            if self.in_cell and self.tables and self.tables[-1]:
-                self.tables[-1][-1].append(" ".join("".join(self.text_parts[self._cell_start :]).split()))
-            self.in_cell = False
-            self.text_parts.append(" | ")
+            self._end_cell()
+        elif t in ("tr", "table"):
+            self._end_row()
+            if t == "table" and self._open_tables:
+                self._open_tables.pop()
 
         if t in ("option", "select"):
             self._end_option()
-        if t == "select" and self._cur_select is not None and self._cur_form is not None:
-            self._cur_form["fields"].append(self._cur_select)
+        if t == "select" and self._cur_select is not None:
+            self._add_field(self._cur_select["owner"], self._cur_select)
             self._cur_select = None
-        elif t == "textarea" and self._cur_textarea is not None and self._cur_form is not None:
-            self._cur_form["fields"].append({
+        elif t == "textarea" and self._cur_textarea is not None:
+            self._add_field(self._cur_textarea["owner"], {
                 "tag": "textarea",
                 "name": self._cur_textarea["name"],
                 "value": "".join(self._cur_textarea["value_parts"]).strip(),
@@ -211,6 +285,7 @@ class WebClient:
     def __init__(self, session_path: str | Path, download_dir: Path = Path("/tmp/_web_downloads")) -> None:
         self.session_path = Path(session_path)
         self.download_dir = download_dir
+        self.cookie_file = download_dir / "cookies.json"  # host -> name -> value; every request is a new process
 
     def load_session_cookie(self) -> str:
         """Read the cookie file: 'name=value', 'Cookie: name=value' or the Netscape format."""
@@ -234,6 +309,48 @@ class WebClient:
             first = first.split(":", 1)[1].strip()
         return first
 
+    def learned_cookies(self) -> dict[str, dict[str, str | None]]:
+        return json.loads(self.cookie_file.read_text(encoding="utf-8")) if self.cookie_file.is_file() else {}
+
+    def learn_cookies(self, url: str, headers) -> None:
+        """Remember the Set-Cookie headers of an answer. ponytail: Path, Domain and Secure are ignored."""
+        known = self.learned_cookies()
+        host = known.setdefault(urllib.parse.urlsplit(url).hostname, {})
+        before = dict(host)
+        for line in headers.get_all("Set-Cookie") or []:
+            name, _, value = line.split(";")[0].strip().partition("=")
+            deleted = re.search(r"^[^=]*=;|max-age=(0|-)|expires=[^;]*\b19\d\d\b", line, re.IGNORECASE)
+            host[name] = None if deleted else value
+        if host != before:
+            self.download_dir.mkdir(parents=True, exist_ok=True)
+            draft = self.cookie_file.with_suffix(f".{threading.get_ident()}")
+            draft.write_text(json.dumps(known), encoding="utf-8")
+            draft.replace(self.cookie_file)
+
+    def cookies(self, url: str) -> str:
+        """The session cookie of the task, updated with what this host has set since."""
+        session = self.load_session_cookie()
+        learned = self.learned_cookies().get(urllib.parse.urlsplit(url).hostname)
+        if not learned:
+            return session
+        pairs = dict(pair.strip().split("=", 1) for pair in session.split(";") if "=" in pair) | learned
+        return "; ".join(f"{name}={value}" for name, value in pairs.items() if value is not None)
+
+    @staticmethod
+    def multipart(fields: dict, files: dict[str, str | list[str]]) -> tuple[bytes, str]:
+        """Body and content type of a form with files, given as field name -> path or list of paths."""
+        boundary, parts = uuid.uuid4().hex, []
+        for name, value in fields.items():
+            for item in value if isinstance(value, list) else [value]:
+                parts.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n{item}'.encode())
+        for name, value in files.items():
+            for path in map(Path, value if isinstance(value, list) else [value]):
+                kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+                head = f'Content-Disposition: form-data; name="{name}"; filename="{path.name}"\r\nContent-Type: {kind}'
+                parts.append(f"{head}\r\n\r\n".encode() + path.read_bytes())
+        body = b"".join(b"--%s\r\n%s\r\n" % (boundary.encode(), part) for part in parts)
+        return body + f"--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
+
     @staticmethod
     def encode_url(url: str) -> str:
         """Percent-encode spaces and non-ASCII characters in URL path/query while keeping already-encoded sequences."""
@@ -253,7 +370,7 @@ class WebClient:
 
     @staticmethod
     def format_response(status: int, final_url: str, content_type: str, body_bytes: bytes) -> str:
-        text = body_bytes.decode("utf-8", errors="replace")
+        text = decode(body_bytes, content_type)
         out = [f"STATUS: {status}", f"URL: {final_url}", f"CONTENT-TYPE: {content_type}"]
 
         ct_low = content_type.lower()
@@ -273,6 +390,7 @@ class WebClient:
 
         parser = PageParser(final_url)
         parser.feed(text)
+        parser.close()
         title = " ".join("".join(parser.title_parts).split())
         if title:
             out.append(f"TITLE: {title}")
@@ -291,7 +409,8 @@ class WebClient:
         if parser.forms:
             out.append(f"\n--- FORMS ({len(parser.forms)}) ---")
             for i, f in enumerate(parser.forms, 1):
-                out.append(f"Form #{i}: {f['method']} {f['action']}")
+                upload = " (gửi tệp bằng tham số files của web_post)" if f["upload"] else ""
+                out.append(f"Form #{i}: {f['method']} {f['action']}{upload}")
                 for fld in f["fields"]:
                     tag = fld["tag"]
                     if tag == "select":
@@ -333,29 +452,47 @@ class WebClient:
         """The whole URL path is in the name, so /files/1/a.pdf and /files/2/a.pdf do not overwrite each other."""
         parts = urllib.parse.urlsplit(urllib.parse.unquote(url))
         name = re.sub(r"[^\w.-]+", "_", f"{parts.path}_{parts.query}").strip("_")[-120:] or "index"
+        if not name.lower().endswith(self.BINARY_EXTS):  # /download?id=5
+            suffix = suffix or self.guess_suffix(body)
         self.download_dir.mkdir(parents=True, exist_ok=True)
         file = self.download_dir / f"{name}{suffix}"
         file.write_bytes(body)
         return file
 
+    @staticmethod
+    def guess_suffix(body: bytes) -> str:
+        if body.startswith(b"PK"):
+            inside = ((b"word/", ".docx"), (b"xl/", ".xlsx"), (b"ppt/", ".pptx"))
+            return next((suffix for name, suffix in inside if name in body), ".zip")
+        starts = {b"%PDF": ".pdf", b"\x89PNG": ".png", b"\xff\xd8": ".jpg", b"GIF8": ".gif", b"\x1f\x8b": ".gz"}
+        return next((suffix for start, suffix in starts.items() if body.startswith(start)), "")
+
+    def get(self, url: str) -> str:
+        """The page as text, the same as the tool web_get."""
+        return self.request("GET", url, {}, "form")
+
     def tables(self, url: str) -> list[list[list[str]]]:
         """Every table of a page as rows of cell texts, header row included."""
-        status, final_url, _, body = self.send("GET", url, {}, "form")
+        status, final_url, kind, body = self.send("GET", url, {}, "form")
         if status != 200:
             raise ValueError(f"HTTP {status}: {final_url}")
         parser = PageParser(final_url)
-        parser.feed(body.decode("utf-8", errors="replace"))
+        parser.feed(decode(body, kind))
+        parser.close()
         return parser.tables
 
-    def send(self, method: str, url: str, payload: dict | list, content_type: str) -> tuple[int, str, str, bytes]:
+    def send(
+        self, method: str, url: str, payload: dict | list, content_type: str, files: dict | None = None
+    ) -> tuple[int, str, str, bytes]:
         """Return the status, the final URL, the content type and the body."""
         headers = {"User-Agent": "Mozilla/5.0 (compatible; VjpelHarness/1.0)"}
-        cookie = self.load_session_cookie()
-        if cookie:
+        if cookie := self.cookies(url):
             headers["Cookie"] = cookie
 
         data = None
-        if method != "GET" and content_type == "json":
+        if files:
+            data, headers["Content-Type"] = self.multipart(payload, files)
+        elif method != "GET" and content_type == "json":
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json; charset=utf-8"
         elif method != "GET":
@@ -365,16 +502,19 @@ class WebClient:
 
         request = urllib.request.Request(self.encode_url(url), data=data, headers=headers, method=method)
         try:
-            response = urllib.request.build_opener(CookieRedirectHandler(cookie)).open(request, timeout=30)
+            response = urllib.request.build_opener(Redirects(self)).open(request, timeout=30)
         except urllib.error.HTTPError as error:
             response = error  # an error page is still a page
         with response:
+            self.learn_cookies(response.geturl(), response.headers)
             kind = response.headers.get("Content-Type", "")
             return response.status, response.geturl(), kind, response.read(20_000_000)
 
-    def request(self, method: str, url: str, payload: dict | list, content_type: str) -> str:
-        status, final_url, kind, body = self.send(method, url, payload, content_type)
-        if status == 200 and self.is_binary_response(kind, final_url):
+    def request(
+        self, method: str, url: str, payload: dict | list, content_type: str, files: dict | None = None
+    ) -> str:
+        status, final_url, kind, body = self.send(method, url, payload, content_type, files)
+        if status == 200 and (self.is_binary_response(kind, final_url) or b"\0" in body[:1024]):
             file = self.save(final_url, body)
             return f"STATUS: {status}\nURL: {final_url}\nSAVED FILE: {file} ({len(body)} bytes), đọc bằng read_doc"
         text = self.format_response(status, final_url, kind, body)
@@ -390,9 +530,9 @@ class WebClient:
         return text
 
 
-def main(session_path: str, method: str, url: str, payload: str, content_type: str) -> None:
+def main(session_path: str, method: str, url: str, payload: str, content_type: str, files: str = "{}") -> None:
     try:
-        print(WebClient(session_path).request(method, url, json.loads(payload), content_type))
+        print(WebClient(session_path).request(method, url, json.loads(payload), content_type, json.loads(files)))
     except (OSError, ValueError) as error:  # URLError and timeouts are OSError
         note = "" if method == "GET" else ". Server có thể đã nhận: tải lại trang để kiểm tra trước khi gửi lại"
         sys.exit(f"{type(error).__name__}: {error}{note}")

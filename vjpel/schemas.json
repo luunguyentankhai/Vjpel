@@ -5,7 +5,7 @@
     "type": "function",
     "function": {
       "name": "run_shell",
-      "description": "Chạy một lệnh bash trong container của bài thi. Có sẵn Python 3.12 với openpyxl, LibreOffice, ImageMagick, poppler, jq, curl.",
+      "description": "Chạy một lệnh bash trong container của bài thi. Có sẵn Python 3.12 với openpyxl, LibreOffice, ImageMagick, poppler, jq, curl. Không có mạng, không cài thêm được gì. Không có python-docx, python-pptx: sửa .docx, .pptx bằng zipfile và thay chuỗi trong XML bên trong, không ghi lại bằng ElementTree (hỏng tiền tố namespace). Một chữ có thể bị chia ra nhiều `<w:r>`; đầu trang, chân trang là file XML riêng. Xem nội dung file thì dùng `read_doc`, kể cả file chữ mã tiếng Việt cũ (TCVN3, VNI, VISCII).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -19,12 +19,12 @@
     "type": "function",
     "function": {
       "name": "read_doc",
-      "description": "Đọc một file: PDF (trang có chữ trả về chữ, trang scan trả về ảnh, tối đa 3 ảnh mỗi lượt), XLSX (kèm địa chỉ ô, công thức, ô gộp, dòng/cột ẩn, ghi chú), DOCX, XML, CSV, JSON, TXT, log và .gz.",
+      "description": "Đọc một file: PDF (trang có chữ trả về chữ, trang scan trả về ảnh, tối đa 3 ảnh mỗi lượt), XLSX/XLS/ODS (kèm địa chỉ ô, công thức, ô gộp, dòng/cột ẩn, ghi chú), DOCX/DOC/RTF, PPTX, thư EML, ảnh, danh sách trong ZIP/TAR, XML, CSV, JSON, TXT, log và .gz.",
       "parameters": {
         "type": "object",
         "properties": {
           "path": {"type": "string", "description": "đường dẫn file trong container"},
-          "pages": {"type": "string", "description": "PDF: trang cần đọc, \"3\" hoặc \"2-5\"; bỏ trống là tất cả"},
+          "pages": {"type": "string", "description": "PDF, TIFF: trang cần đọc, \"3\" hoặc \"2-5\"; bỏ trống là tất cả"},
           "as_image": {"type": "boolean", "description": "PDF: true để xem trang dạng ảnh, dùng khi chữ trích ra bị lỗi, thiếu, hoặc trang có dấu, chữ ký, chữ viết tay, gạch xóa"},
           "sheet": {"type": "string", "description": "XLSX: tên sheet; bỏ trống là tất cả"},
           "start_row": {"type": "integer", "description": "XLSX và file chữ: dòng bắt đầu, dùng để đọc tiếp phần CÒN NỮA"}
@@ -41,7 +41,8 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "path": {"type": "string", "description": "đường dẫn ảnh"}
+          "path": {"type": "string", "description": "đường dẫn ảnh"},
+          "pages": {"type": "string", "description": "TIFF nhiều trang: trang cần xem, \"3\" hoặc \"2-4\""}
         },
         "required": ["path"]
       }
@@ -72,7 +73,8 @@
           "url": {"type": "string", "description": "URL action của form hoặc API"},
           "data": {"type": "object", "description": "các trường của form hoặc JSON body"},
           "method": {"type": "string", "enum": ["POST", "PUT", "PATCH", "DELETE"], "description": "mặc định POST"},
-          "content_type": {"type": "string", "enum": ["form", "json"], "description": "mặc định form"}
+          "content_type": {"type": "string", "enum": ["form", "json"], "description": "mặc định form"},
+          "files": {"type": "object", "description": "tệp đính kèm của form: tên trường -> đường dẫn tệp trong container"}
         },
         "required": ["url", "data"]
       }
@@ -86,6 +88,7 @@
       "parameters": {
         "type": "object",
         "properties": {
+          "seen": {"type": "string", "description": "Chép số liệu cần dùng trên ảnh vừa nhận: mã, tên, ngày, số, từng điều của quy chế kèm mã lý do. Ảnh cũ sẽ bị lược, chỉ phần chép này còn lại. Không có gì mới thì để trống."},
           "actions": {
             "type": "array",
             "items": {
@@ -104,7 +107,7 @@
             }
           }
         },
-        "required": ["actions"]
+        "required": ["seen", "actions"]
       }
     }
   },

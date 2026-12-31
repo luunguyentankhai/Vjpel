@@ -53,27 +53,21 @@ class X11Screen:
     """X display inside the task container, driven with ImageMagick and xdotool."""
 
     BUTTONS = {"left": 1, "middle": 2, "right": 3}
-    # Names used by the action protocol -> X keysyms. Other keys (letters, F1...) have the same name.
+    # Names that models use, without "_" and in lower case -> X keysyms. Characters and F1... need no entry.
     KEYSYMS = {
         "enter": "Return",
-        "return": "Return",
-        "escape": "Escape",
-        "space": "space",
-        "win": "super",
-        "tab": "Tab",
         "esc": "Escape",
         "backspace": "BackSpace",
-        "delete": "Delete",
-        "insert": "Insert",
-        "up": "Up",
-        "down": "Down",
-        "left": "Left",
-        "right": "Right",
-        "home": "Home",
-        "end": "End",
+        "del": "Delete",
         "pageup": "Prior",
+        "pgup": "Prior",
         "pagedown": "Next",
-        **{f"f{n}": f"F{n}" for n in range(1, 13)},
+        "pgdn": "Next",
+        "pgdown": "Next",
+        "control": "ctrl",
+        **dict.fromkeys(("win", "cmd", "command", "meta"), "super"),
+        **{f"arrow{name}": name.title() for name in ("up", "down", "left", "right")},
+        **{name: name for name in ("space", "ctrl", "alt", "shift", "super")},
     }
 
     def __init__(self, display: str) -> None:
@@ -86,18 +80,31 @@ class X11Screen:
         kind = action["type"]
         if kind == "wait":
             return f"sleep {min(10.0, max(0.0, float(action['seconds'])))}"
-        return f"DISPLAY={self.display} xdotool {self._xdotool(kind, action)}"
+        # xdotool skips a key that it does not know and still exits with 0, so anything it prints is an error.
+        command = f"xdotool {self._xdotool(kind, action)} 2>&1 | {{ ! grep .; }}"
+        if kind == "type":
+            command = f"python3 {Container.TARGET}/x11_keys.py >/dev/null 2>&1; {command}"
+        return f"set -o pipefail; export DISPLAY={self.display}; {command}"
 
     def is_bypass(self, command: str) -> bool:
         return bool(re.search(r"\bxdotool\b|\bimport -window\b|\bscrot\b", command))
+
+    @classmethod
+    def keysym(cls, key: str) -> str:
+        if len(key) == 1:
+            return f"U{ord(key):04X}"
+        name = key.lower().replace("_", "").replace(" ", "")
+        return shlex.quote(cls.KEYSYMS.get(name) or (key if "_" in key else name.title()))
 
     def _xdotool(self, kind: str, action: Action) -> str:
         if kind == "type":
             # Not faster: a short delay loses Vietnamese accents.
             return f"type --clearmodifiers --delay 20 -- {shlex.quote(action['text'])}"
         if kind == "key":
-            keys = "+".join(self.KEYSYMS.get(key.lower(), key) for key in action["keys"])
-            return f"key --clearmodifiers {shlex.quote(keys)}"
+            keys = [key for item in action["keys"] for key in re.split(r"\+(?=.)", item)]  # also "ctrl+a" in one item
+            if len(keys) > 1:
+                keys = [key.lower() if len(key) == 1 else key for key in keys]  # ctrl+C means ctrl+c
+            return f"key --clearmodifiers {'+'.join(map(self.keysym, keys))}"
 
         if kind not in ("click", "double_click", "drag", "scroll"):
             raise ValueError(f"không có thao tác {kind!r}")
@@ -116,11 +123,13 @@ class X11Screen:
 
 def find_screen(instruction: str) -> Screen | None:
     """Read the desktop's address from the task text. None means that the task has no screen."""
-    token = re.search(r"/[\w./-]*token\b", instruction)
     url = re.search(r"https?://[\w.-]+(?::\d+)?", instruction)
+    token = re.search(r"/[\w./-]*token\b", instruction)
+    if not token and "/screenshot" in instruction:
+        token = re.search(r"/app/[\w./-]*(key|secret|auth|pass)\w*", instruction)
     if token and url:
         return HttpScreen(f"{url.group()}/v1", token.group())
-    display = re.search(r"DISPLAY=(:\d+)", instruction)
+    display = re.search(r"\bdisplay\b[^\n:]{0,20}(?<!\w)(:\d+)", instruction, re.IGNORECASE)
     return X11Screen(display.group(1)) if display else None
 
 
@@ -160,6 +169,71 @@ class DesktopTools:
         square = f"convert - {resize} {circle}-define png:exclude-chunks=date,time png:-"
         return await self.container.image(f"{self.screen.screenshot_command()} | {square}")
 
+    # Other names that models use -> type of the action, and of its fields.
+    TYPES = {
+        "left_click": "click",
+        "right_click": "click",
+        "middle_click": "click",
+        "left_click_drag": "drag",
+        **dict.fromkeys(("press", "keypress", "hotkey"), "key"),
+    }
+    FIELDS = {
+        **dict.fromkeys(("coordinate", "start_coordinate"), "at"),
+        "end_coordinate": "to",
+        "key": "keys",
+    }
+    SIGNS = {"minus": "-", "plus": "+", "equal": "=", "equals": "="}
+    MODIFIERS = {"ctrl", "control", "alt", "shift", "super", "win", "cmd", "command", "meta"}
+
+    @classmethod
+    def presses(cls, action: Action) -> list[Action]:
+        """Keys without a modifier, such as ["down", "enter"], are meant one after the other."""
+        keys = action.get("keys", [])
+        if len(keys) < 2 or any(part.lower() in cls.MODIFIERS for key in keys for part in key.split("+")):
+            return [action]
+        return [{**action, "keys": [key]} for key in keys]
+
+    @classmethod
+    def normalize(cls, action: Action | str) -> Action:
+        """The action as in schemas.json, from the other forms that models write."""
+        given = dict(json.loads(action) if isinstance(action, str) else action)
+        kind = given.pop("type", None) or given.pop("action", "")
+        action = {"type": cls.TYPES.get(kind, kind)}
+        if kind in ("right_click", "middle_click"):
+            action["button"] = kind.removesuffix("_click")
+        for field, names in (("at", ("x", "y")), ("to", ("to_x", "to_y"))):
+            if all(name in given for name in names):
+                action[field] = [given.pop(name) for name in names]
+        action |= {cls.FIELDS.get(name, name): value for name, value in given.items() if value is not None}
+        for field in ("at", "to"):
+            if field in action:
+                action[field] = cls.point(action[field])
+        if action["type"] == "key":
+            keys = action["keys"] if "keys" in action else action["text"]
+            keys = [keys] if isinstance(keys, str) else keys
+            action["keys"] = [cls.SIGNS.get(key.lower(), key) for key in keys]
+        if action["type"] == "type" and "text" not in action and "keys" in action:
+            keys = action.pop("keys")
+            action["text"] = keys if isinstance(keys, str) else "".join(keys)
+        if action["type"] == "wait":
+            action.setdefault("seconds", 1)
+        # The desktop refuses a key or text that also has a position, and its error names the wrong field.
+        only = {"key": "keys", "type": "text", "wait": "seconds"}.get(action["type"])
+        return {name: action[name] for name in ("type", only) if name in action} if only else action
+
+    @classmethod
+    def point(cls, value: Any) -> list[int]:
+        """[x, y] from a list, a string or {"x", "y"}; the middle of a box [x1, y1, x2, y2]; fractions of the image."""
+        value = list(value.values()) if isinstance(value, dict) else value
+        numbers = [float(number) for number in re.findall(r"-?\d+(?:\.\d+)?", str(value))]
+        if len(numbers) == 4:
+            numbers = [(numbers[0] + numbers[2]) / 2, (numbers[1] + numbers[3]) / 2]
+        if len(numbers) != 2:
+            raise ValueError(f"cần tọa độ [x, y], nhận được {value!r}")
+        if "." in str(value) and max(numbers) <= 1:
+            numbers = [number * cls.SCALE for number in numbers]
+        return [round(number) for number in numbers]
+
     def to_pixels(self, action: Action) -> Action:
         """Turn the points of the model ("at", "to") into the pixel fields that a Screen takes."""
         action = dict(action)
@@ -172,14 +246,17 @@ class DesktopTools:
                     action[name] = min(side - 1, round(value * side / self.SCALE))
         return action
 
-    async def computer_action(self, actions: list[Action]) -> ToolResult:
+    async def computer_action(self, actions: list[Action] | Action | None = None) -> ToolResult:
         """Run the actions in order, stop at the first error, and return one screenshot. No actions: only look."""
+        actions = [actions] if isinstance(actions, dict) else actions or []
         report, point = [], None
         if self.size is None:
             self.last_image = await self.look()
         for number, action in enumerate(actions, 1):
             try:
-                await self.container.run(self.screen.action_command(self.to_pixels(action)))
+                action = self.normalize(action)
+                for press in self.presses(action):
+                    await self.container.run(self.screen.action_command(self.to_pixels(press)))
             except (CommandError, KeyError, TypeError, ValueError) as error:
                 report.append(f"{number}. LỖI {type(error).__name__}: {error}. Các thao tác sau chưa chạy.")
                 break

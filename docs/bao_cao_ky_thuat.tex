@@ -1,178 +1,223 @@
-% Technical report, round 2. Hard limit: 5 pages.
+% Technical report, round 2. Hard limit: 5 pages. Layout follows docs/Mau_bao_cao_ky_thuat_VNPT.docx.
 % Build from the repo root:
 %   latexmk -pdf -auxdir=/tmp/report-aux -outdir=docs docs/bao_cao_ky_thuat.tex
 % The PDF must keep the name bao_cao_ky_thuat.pdf.
-% Replace every \todo{...} (printed in red) before submitting. Never put an API key here.
+% Replace every \todo{...} (printed in orange) before submitting. Never put an API key here.
 \documentclass[11pt,a4paper]{article}
 \usepackage[utf8]{inputenc}
-\usepackage[T5]{fontenc} % T5 covers English and Vietnamese names
-\usepackage{lmodern}
-\usepackage[margin=2.2cm]{geometry}
+\usepackage[T5]{fontenc}
+\usepackage{tgtermes} % Times, as in the template
+\usepackage[margin=2cm]{geometry}
 \usepackage{microtype}
-\usepackage{booktabs}
+\usepackage[table]{xcolor}
 \usepackage{tabularx}
-\usepackage{enumitem}
-\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{caption}
 \usepackage{tikz}
 \usetikzlibrary{positioning}
 \usepackage[hidelinks]{hyperref}
 
-\setlist{nosep}
+\definecolor{head}{HTML}{FFE0B8}
+\definecolor{accent}{HTML}{B84300}
+
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{5pt}
-\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
-\newcommand{\code}[1]{\texttt{#1}}
+\renewcommand{\arraystretch}{1.1}
+\renewcommand{\tablename}{Bảng}
+\renewcommand{\figurename}{Hình}
+\captionsetup{labelsep=period, font=it, skip=4pt}
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.4em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection.}{0.4em}{}
+\titlespacing*{\section}{0pt}{10pt}{2pt}
+\titlespacing*{\subsection}{0pt}{6pt}{2pt}
 
-\title{\vspace{-1.5cm}Technical Report: The Vjpel Harness\\
-  \large VNPT AI Hackathon 2026, Track 2: The Builder, Round 2}
-\author{\todo{team name}}
-\date{\todo{submission date}}
+\newcommand{\todo}[1]{\textcolor{accent}{[#1]}}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\hd}[1]{\multicolumn{1}{c|}{\textbf{#1}}}
+\newcommand{\stt}{\multicolumn{1}{|c|}{\textbf{STT}}}
+% Keeps a table on one page with its caption, at the place where it is written.
+\newenvironment{reporttable}[1]
+  {\par\smallskip\begin{minipage}{\linewidth}\captionof{table}{#1}}
+  {\end{minipage}\par\smallskip}
 
 \begin{document}
-\maketitle
 
-\section{Team Information}
+\begin{center}
+  {\Large\bfseries BÁO CÁO KỸ THUẬT}\\[3pt]
+  VNPT AI Hackathon 2026, Track 2 The Builder
+\end{center}
 
-\begin{tabularx}{\linewidth}{@{}lX@{}}
-  \toprule
-  Team name        & \todo{team name} \\
-  Registered email & \todo{email of the portal account} \\
-  \bottomrule
+\section{Thông tin đội}
+
+Thông tin đăng ký của đội và phần việc của từng thành viên được tóm tắt trong Bảng 1 và Bảng 2.
+
+\begin{reporttable}{Thông tin đăng ký}
+\begin{tabularx}{\linewidth}{|C{0.8cm}|L{5.6cm}|Y|}
+  \hline
+  \rowcolor{head}\stt & \hd{Mục} & \hd{Nội dung} \\ \hline
+  1 & Tên đội & Rokunana \\ \hline
+  2 & Email tài khoản đăng ký & danglez1107@gmail.com \\ \hline
+  3 & Lớp harness (agent\_import\_path) & \code{vjpel.agent:VjpelAgent} \\ \hline
 \end{tabularx}
+\end{reporttable}
 
-\medskip
-\begin{tabularx}{\linewidth}{@{}lX@{}}
-  \toprule
-  Member & Responsibility \\
-  \midrule
-  \todo{full name} & \todo{e.g. deployment and code review} \\
-  \todo{full name} & \todo{responsibility} \\
-  \todo{full name} & \todo{responsibility} \\
-  \bottomrule
+\begin{reporttable}{Thành viên và phần việc}
+\begin{tabularx}{\linewidth}{|C{0.8cm}|L{4.6cm}|C{2.4cm}|Y|}
+  \hline
+  \rowcolor{head}\stt & \hd{Họ và tên} & \hd{MSSV} & \hd{Phần việc đã làm} \\ \hline
+  1 & Lưu Nguyễn Tấn Khải  & SE203817 & Khung harness, bộ gọi mô hình,
+      tái cấu trúc mã; image Docker, CI; ghép và rà soát mã; chạy batch vòng 1; báo cáo \\ \hline
+  2 & Nguyễn Tấn Tài & SE204365 & Công cụ màn hình: chụp ảnh, thao tác chuột và bàn phím trên X11 và Chromium \\ \hline
+  3 & Lê Nam Phong & SE204029 & Công cụ web \code{web\_get}, \code{web\_post}; \code{read\_doc}; xử lý lỗi 429 và
+      lỗi hết thời gian chờ \\ \hline
+    4 & Lê Minh Đăng (trưởng nhóm) & SE204208 & Đọc PDF scan và Excel; prompt hệ thống; sửa lỗi gọi công cụ và bước
+      \code{finish} \\ \hline
 \end{tabularx}
+\end{reporttable}
 
-\section{Harness Overview}
+\section{Tổng quan harness}
 
-\subsection{Architecture}
+\subsection{Kiến trúc và luồng xử lý một task}
 
-The harness is a single agent loop built on the Harbor \code{BaseAgent} class. The entry point is
-\code{vjpel.agent:VjpelAgent}.
+Harness là một vòng lặp agent duy nhất, viết trên lớp \code{BaseAgent} của Harbor. Nó gồm ba phần: vòng lặp
+điều khiển (\code{agent.py}), bộ gọi mô hình qua gateway (\code{llm.py}) và bộ công cụ chạy trong container của
+task (\code{tools.py}). Ý tưởng chính là để mô hình tự quyết định từng bước, còn harness lo phần mô hình hay làm
+sai: đọc tài liệu cho đủ, giữ lịch sử gọn, phát hiện bước lặp và dừng đúng giờ. Bộ công cụ được chọn theo đề:
+đề có màn hình chỉ có công cụ chuột và bàn phím, không có công cụ web. Hình 1 là luồng xử lý một task.
 
 \begin{center}
 \begin{tikzpicture}[
-    box/.style={draw, rounded corners, align=center, minimum height=1.1cm, minimum width=3.1cm, font=\small},
-    every edge/.style={draw, ->, thick}, node distance=1.9cm]
-  \node[box] (agent) {Agent loop\\\code{agent.py}};
-  \node[box, left=of agent] (llm) {Gateway client\\\code{llm.py}};
-  \node[box, right=of agent] (tools) {Toolbox\\\code{tools.py}};
-  \node[box, below=0.8cm of llm] (gateway) {Organizer gateway};
-  \node[box, below=0.8cm of tools] (task) {Task container};
-  \node[box, below=0.8cm of agent] (log) {\code{trajectory.json}};
-  \path (agent) edge[<->] (llm) (agent) edge[<->] (tools) (agent) edge (log)
-        (llm) edge[<->] (gateway) (tools) edge[<->] (task);
+    box/.style={draw, rounded corners, align=center, minimum height=1.05cm, text width=3.1cm, font=\small},
+    every edge/.style={draw, ->, thick}, node distance=0.6cm and 0.95cm]
+  \node[box, fill=head] (task) {Nhận đề,\\chọn bộ công cụ};
+  \node[box, right=of task] (trim) {Rút gọn lịch sử};
+  \node[box, right=of trim] (llm) {Gọi mô hình\\qua gateway};
+  \node[box, right=of llm] (tool) {Chạy công cụ trong\\container của task};
+  \node[box, below=of llm] (log) {Ghi kết quả vào\\\code{trajectory.json}};
+  \node[box, fill=head, below=of trim] (end) {Dừng và\\lưu kết quả};
+  \path (task) edge (trim) (trim) edge (llm) (llm) edge (tool) (log) edge (end);
+  \draw[->, thick] (tool.south) |- (log.east);
+  \draw[->, thick] (log.north west) -- node[left, font=\footnotesize, xshift=-3pt] {chưa xong} (trim.south east);
 \end{tikzpicture}
+\captionof{figure}{Luồng xử lý một task, từ lúc nhận đề tới lúc lưu kết quả}
 \end{center}
 
-\subsection{Processing Flow of One Task}
-
-\begin{enumerate}
-  \item The agent sends the system prompt and the task instruction to the model.
-  \item The model must answer with at least one tool call (\code{tool\_choice="required"}).
-  \item The toolbox runs each call in the task container. Errors are returned to the model as text, so it can
-        correct itself.
-  \item The step is saved to \code{trajectory.json}, and the tool results are added to the conversation.
-  \item The loop ends when the model calls \code{finish}, after 40 steps, or when the 540-second time budget
-        is used up.
-\end{enumerate}
-
-\subsection{Use of the Models}
-
-% Keep this table in sync with vjpel/config.py.
-\begin{tabularx}{\linewidth}{@{}llX@{}}
-  \toprule
-  Model & Used & Purpose \\
-  \midrule
-  \code{v-swift} & Yes & Main model for every step (temperature 0.2, thinking off, at most 8192 output tokens) \\
-  \code{v-flash} & No & \todo{update if the final version uses it} \\
-  \code{v-pro}   & No & \todo{update if the final version uses it} \\
-  \bottomrule
+\begin{reporttable}{Các bước xử lý một task}
+\begin{tabularx}{\linewidth}{|C{0.8cm}|L{3.3cm}|Y|}
+  \hline
+  \rowcolor{head}\stt & \hd{Bước} & \hd{Harness của nhóm làm thế nào} \\ \hline
+  1 & Đọc đề và tài liệu & Prompt yêu cầu đọc hết tài liệu bằng \code{read\_doc} trước khi làm, chép ra ngưỡng
+      tiền, thời hạn, ngoại lệ và ghi số liệu vào \code{/tmp/notes.json}. \\ \hline
+  2 & Lập kế hoạch & Không có bước lập kế hoạch riêng. Mỗi lần gọi công cụ, mô hình phải điền trường
+      \code{thought}: đã xong gì, còn gì, vì sao chọn bước này. \\ \hline
+  3 & Thực hiện từng bước & Mỗi lượt mô hình bắt buộc gọi công cụ, harness chạy rồi gửi kết quả lại. Tính
+      toán làm bằng Python, không tính nhẩm. \\ \hline
+  4 & Kiểm tra kết quả & Prompt yêu cầu dò lại quy chế từng điều trước khi chốt, rồi mở lại kết quả để đối chiếu
+      với đề. Mô hình tự kiểm tra, không có mô hình chấm riêng. \\ \hline
+  5 & Sửa khi gặp lỗi & Lỗi công cụ được trả về dạng chữ để mô hình tự sửa. Bước lặp lại y hệt thì harness
+      nhắc đổi cách và tăng dần \code{temperature} (từ 0,2 tới tối đa 1,0). \\ \hline
+  6 & Dừng và lưu kết quả & Dừng khi mô hình gọi \code{finish}, sau 65 lượt, hoặc khi hết 540 giây (giới hạn
+      task là 600 giây). \code{trajectory.json} được ghi sau mỗi bước. \\ \hline
 \end{tabularx}
+\end{reporttable}
 
-Models are selected by name from \code{VNPTAI\_MODELS}, never by position, so the different model order in
-round 2 has no effect. \todo{why the team chose this model, with measured evidence}
+\subsection{Cách dùng ba mô hình}
 
-\subsection{Interaction with the Task Environment}
+Harness chọn mô hình theo tên, không theo vị trí trong biến \code{VNPTAI\_MODELS}, nên thứ tự khác ở vòng 2 không ảnh
+hưởng. Đề có màn hình dùng v-pro, các đề còn lại dùng v-swift. Mỗi task giữ một mô hình và chỉ đổi khi mô hình đó báo
+lỗi: mô hình lỗi nghỉ 30 giây, trong lúc đó mô hình khác làm thay.
 
-\begin{tabularx}{\linewidth}{@{}lX@{}}
-  \toprule
-  Channel & How the harness handles it \\
-  \midrule
-  Command line & \code{run\_shell} runs one bash command, limited to 90 seconds. Output above 12,000 characters
-                 keeps only its head and tail. \\
-  Files        & Read and written with shell commands and Python inside the task container. Scanned PDFs are
-                 converted to images first. \\
-  Screen       & \code{view\_image} returns an image to the model, scaled down to fit 1600$\times$1600 pixels.
-                 \todo{how screenshots, mouse and keyboard are driven in GUI tasks} \\
-  \bottomrule
+\begin{reporttable}{Vai trò của từng mô hình}
+\begin{tabularx}{\linewidth}{|C{0.8cm}|L{1.8cm}|L{4.9cm}|Y|}
+  \hline
+  \rowcolor{head}\stt & \hd{Mô hình} & \hd{Dùng cho việc gì} & \hd{Lý do chọn} \\ \hline
+  1 & v-flash & Dự phòng khi mô hình chính báo lỗi & Ngữ cảnh 128K token, dài nhất trong ba mô hình \\ \hline
+  2 & v-swift & Mô hình chính cho đề dòng lệnh, file và web & Ban tổ chức giới thiệu cho phần lớn tác vụ \\ \hline
+  3 & v-pro & Mô hình chính cho đề có màn hình; dự phòng cho đề khác; không bật suy luận & Bấm chính xác nhất
+      khi nhóm đo: lệch tối đa 2/1000 chiều ảnh, hai mô hình kia là 10 và 22 \\ \hline
 \end{tabularx}
+\end{reporttable}
 
-\subsection{Limits and Error Handling}
+Lý do giữ một mô hình cho mỗi task: khi đổi mô hình ở từng bước, mô hình sau hay viết lại phần việc của mô hình
+trước. Ở vòng 2 hạn mức cũng tính chung cho cả ba, nên luân phiên không giúp gọi được nhiều hơn. Cả ba đều đọc được
+ảnh và gọi được công cụ nên thay nhau được, và một mô hình lỗi không làm dừng cả task. Harness tự giới hạn 20
+request/phút; lỗi 429, 5xx và mất kết nối được gọi lại khi còn thời gian.
 
-\begin{itemize}
-  \item \textbf{Rate limit:} a sliding window allows at most 20 requests per minute.
-  \item \textbf{Gateway errors:} rate-limit (429), connection and server (5xx) errors are retried up to 4 times
-        while time remains.
-  \item \textbf{Context size:} only the 3 newest images are kept, and old tool outputs are dropped above 90,000
-        characters. If the gateway rejects a request, the history limit is halved and the call is repeated.
-\end{itemize}
+Để tiết kiệm token, harness:
+giữ lịch sử khoảng 40.000 ký tự, lược kết quả lệnh cũ trước và giữ tài liệu quy chế lâu nhất;
+chỉ giữ 3 ảnh mới nhất;
+cắt mỗi kết quả công cụ ở 12.000 ký tự;
+để chế độ suy luận tắt theo mặc định;
+và nhắc mô hình gộp nhiều việc vào một script hoặc một lần thao tác.
+Nếu gateway từ chối yêu cầu (lỗi 400, thường do quá dài), giới hạn lịch sử giảm một nửa rồi gọi lại.
 
-\section{External Components}
+\subsection{Cách làm việc với môi trường task}
 
-\begin{tabularx}{\linewidth}{@{}lllX@{}}
-  \toprule
-  Component & Version & License & Use \\
-  \midrule
-  Harbor & 0.27.0 & Apache-2.0 & Agent base class, task environment, model connection declaration of its
-                                 \code{Terminus2} agent \\
-  OpenAI Python SDK & 3.76.1 & Apache-2.0 & HTTP client for the organizer gateway only \\
-  \todo{other} & \todo{version} & \todo{license} & \todo{use, or delete this row} \\
-  \bottomrule
+\begin{reporttable}{Ba cách tương tác với môi trường}
+\begin{tabularx}{\linewidth}{|C{0.8cm}|L{2.8cm}|Y|}
+  \hline
+  \rowcolor{head}\stt & \hd{Môi trường} & \hd{Cách harness xử lý} \\ \hline
+  1 & Dòng lệnh & \code{run\_shell} chạy một lệnh bash, tối đa 90 giây, trả về mã thoát và kết quả (quá dài thì giữ
+      phần đầu và cuối). Đề có trang web nội bộ dùng thêm \code{web\_get}, \code{web\_post}: tự gửi cookie phiên,
+      đổi HTML thành chữ, bảng và form gọn, lưu file tải về. \\ \hline
+  2 & File & \code{read\_doc} đọc PDF, XLSX, DOCX và file chữ. PDF có chữ thì trích chữ, trang scan thì đổi thành
+      ảnh. XLSX kèm công thức, ô gộp, dòng/cột ẩn, ghi chú; chữ bị gạch bỏ được đánh dấu. \code{view\_image} xem ảnh.
+      File kết quả được ghi bằng lệnh hoặc Python, sau đó mở lại để kiểm tra. \\ \hline
+  3 & Màn hình (GUI) & \code{computer\_action} nhận một chuỗi thao tác chuột, bàn phím và trả về một ảnh chụp. Ảnh
+      được đưa về 1000$\times$1000, tọa độ mô hình trả về được đổi sang điểm ảnh thật. Nếu màn hình không đổi,
+      harness báo cho mô hình và khoanh đỏ chỗ vừa bấm. Prompt cấm đi vòng vào dữ liệu phía sau. \\ \hline
 \end{tabularx}
+\end{reporttable}
 
-\textbf{Developed by the team:} the agent loop, system prompt, tools, history trimming, rate limiter and retry
-logic in the \code{vjpel/} package. \todo{confirm, and credit any other source}
+Vì môi trường task ở vòng 2 không có mạng, script đọc tài liệu và gói openpyxl nằm sẵn trong harness và được chép vào
+container khi bắt đầu.
 
-\section{Round 1 Results}
+\section{Thành phần bên ngoài}
 
-% Use measured numbers only.
-\begin{tabularx}{\linewidth}{@{}Xl@{}}
-  \toprule
-  Metric & Value \\
-  \midrule
-  Public score (portal) & \todo{score} \\
-  Tasks passed          & \todo{passed / total} \\
-  Batch ID              & \todo{batch id} \\
-  \bottomrule
+\begin{reporttable}{Mã nguồn mở, framework và công cụ đã dùng}
+\begin{tabularx}{\linewidth}{|C{0.8cm}|L{3.6cm}|C{1.9cm}|C{2.3cm}|Y|}
+  \hline
+  \rowcolor{head}\stt & \hd{Tên} & \hd{Phiên bản} & \hd{Giấy phép} & \hd{Dùng để làm gì} \\ \hline
+  1 & Harbor & 0.27.0 & Apache 2.0 & Khung chạy và chấm task theo bộ kit của ban tổ chức; lớp \code{BaseAgent} và khai
+      báo kết nối mô hình của \code{Terminus2} \\ \hline
+  2 & OpenAI Python SDK & 3.76.1 & Apache 2.0 & Gửi yêu cầu HTTP tới gateway của ban tổ chức, không gọi dịch vụ
+      OpenAI \\ \hline
+  3 & openpyxl & 3.1.5 & MIT & Đọc file Excel trong container của task \\ \hline
+  4 & et\_xmlfile & 2.0.0 & MIT & Thư viện openpyxl cần để chạy \\ \hline
+  5 & Claude Code (công cụ AI hỗ trợ viết code) & 2.1.358 & Thương mại & Hỗ trợ viết mã, rà soát mã và soạn báo
+      cáo; không nằm trong harness  \\ \hline
 \end{tabularx}
+\end{reporttable}
 
-\textbf{Observations:} \todo{which task types work well, which fail, and why}
+Harness còn gọi các chương trình dòng lệnh trong container của task: poppler, ImageMagick, curl và xdotool.
 
-\section{Commitment}
+\textbf{Phần nhóm tự phát triển:} toàn bộ gói \code{vjpel/}, trừ hai gói openpyxl và et\_xmlfile đóng kèm: vòng lặp
+agent, prompt hệ thống, rút gọn lịch sử, đổi mô hình khi lỗi và giới hạn tốc độ gọi, bộ công cụ đọc tài liệu, web và
+màn hình, và bộ tự kiểm tra bằng mô hình giả. 
+\section{Kết quả vòng 1}
 
-The team commits that:
+% Portal scores only: no rounding up, no local example scores.
+\begin{reporttable}{Điểm vòng public qua các lần nộp}
+\begin{tabularx}{\linewidth}{|C{0.8cm}|C{2.4cm}|C{2.4cm}|C{2cm}|Y|}
+  \hline
+  \rowcolor{head}\stt & \hd{Mã batch} & \hd{Ngày nộp} & \hd{Điểm} & \hd{Thay đổi so với lần trước} \\ \hline
+  1 & b0001 & 30/12/2026 & 40,8 & Lần nộp đầu tiên, cũng là lần duy nhất \\ \hline
+\end{tabularx}
+\end{reporttable}
 
-\begin{itemize}
-  \item the harness uses only the 3 models provided by the organizers, through the organizers' gateway;
-  \item no other AI service or model is used;
-  \item no answers are hard-coded;
-  \item GUI tasks are solved only through the screen (screenshots, mouse and keyboard).
-\end{itemize}
+\textbf{Nhận xét:} Harness chạy ổn hơn ở các đề ngắn, ít bước như hoàn tiền, duyệt thanh toán và đọc hóa đơn, các đề phải đối chiếu nhiều nguồn và đề có màn hình còn yếu, vì cần nhiều bước nên thường hết giờ trước khi làm xong. Hạn mức gọi mô hình dùng chung cho nhiều task chạy song song cũng làm mỗi task chậm đi. Ở vòng 2, nhóm giữ một mô hình cho mỗi task và nhắc mô hình lưu kết quả khi sắp hết giờ.
 
-\vspace{0.5cm}
-\hfill
-\begin{tabular}{c}
-  Team representative \\[1.2cm]
-  \todo{full name}
-\end{tabular}
+\section{Cam kết}
+
+Đội cam kết harness chỉ dùng 3 mô hình do ban tổ chức cung cấp, gọi qua gateway của ban tổ chức. Harness không dùng
+dịch vụ hay mô hình AI nào khác và không ghi sẵn đáp án của bất kỳ task nào.
+
+\begin{flushright}
+  \textit{TP.HCM, ngày 31 tháng 12 năm 2026}\\
+  Đại diện đội: Lê Minh Đăng
+\end{flushright}
 
 \end{document}

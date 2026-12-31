@@ -24,49 +24,57 @@ Muốn biết model đã làm gì, đọc `agent/trajectory.json` trong thư m�
 
 ## Các file
 
-- `vjpel/config.py`: lớp `Config` (model, số bước, thời gian, giới hạn lịch sử).
+- `vjpel/config.py`: lớp `Config`, mọi con số chỉnh được.
 - `vjpel/agent.py`: `SYSTEM_PROMPT`, vòng lặp, rút gọn lịch sử, ghi `trajectory.json`.
-- `vjpel/tools.py`: các công cụ model được gọi.
-- `vjpel/llm.py`: gọi gateway, giới hạn số request, gửi lại khi lỗi.
-- `vjpel/selfcheck.py`: kiểm tra vòng lặp bằng model giả.
+- `vjpel/llm.py`: gọi gateway, giới hạn số request, đổi model và gửi lại khi lỗi.
+- `vjpel/container.py`: lớp `Container`, phần chung của mọi công cụ (chạy lệnh, lấy ảnh, gọi script trong container).
+- `vjpel/tools.py`: lớp `Toolbox`, chọn bộ công cụ cho từng đề và gọi chúng.
+- `vjpel/schemas.json`: khai báo của mọi công cụ gửi cho model.
+- `vjpel/documents.py`: `read_doc`, `view_image`.
+- `vjpel/web_tools.py`: `web_get`, `web_post`.
+- `vjpel/computer_use/desktop.py`: `computer_action` (danh sách rỗng là chỉ chụp màn hình).
+- `vjpel/in_container/`: script và gói `openpyxl` được chép vào container của đề. Vòng 2 không có mạng để cài thêm.
+- `vjpel/selfcheck.py`: kiểm tra bằng model giả (`make check`).
+- `scripts/check_documents.py`: đọc thử mọi tài liệu của đề, không có mạng (`make check-docs`).
+
+## Bộ công cụ theo loại đề
+
+- Mọi đề: `run_shell`, `read_doc`, `view_image`, `finish`.
+- Đề có màn hình: thêm `computer_action`, không có công cụ web.
+- Đề còn lại: thêm `web_get`, `web_post`.
+
+Địa chỉ API màn hình, file token và `DISPLAY` được đọc từ đề bài (`find_screen`), không ghi trong code.
 
 ## Đổi model, số bước, thời gian
 
 - File: `vjpel/config.py`, lớp `Config`.
-- `model`: tên ngắn `v-swift`, `v-flash` hoặc `v-pro`.
-- `thinking`: bật suy luận. Tốn thêm thời gian và token.
+- Khung chọn model theo tên, không theo vị trí trong `VNPTAI_MODELS`. Mỗi task giữ một model, chỉ đổi khi model đó báo lỗi.
+- `main_model`: model cho đề không có màn hình (`v-swift`).
+- `screen_model`: model cho đề có màn hình (`v-pro`, bấm chính xác nhất khi đo).
+- `model_cooldown`: số giây một model nghỉ sau khi báo lỗi, trong lúc đó các model khác trả lời.
+- `model_params`: tham số riêng từng model, ví dụ `{"v-pro": {"reasoning_effort": "medium"}}` để bật suy luận.
 - `max_steps`, `time_budget`: mỗi task bị dừng ở giây 600, nên khung tự dừng ở giây 540.
 - `max_history`: số ký tự lịch sử giữ lại. `v-swift` và `v-pro` chỉ có 64K token ngữ cảnh.
 
 ## Thêm một công cụ
 
-File: `vjpel/tools.py`. Ví dụ công cụ chụp màn hình cho app màn hình ảo:
+1. Viết hàm `async` trả về `ToolResult` trong lớp phù hợp, dùng `self.container` để chạy lệnh.
+2. Thêm hàm vào danh sách `tools` trong `Toolbox.__init__`.
+3. Khai báo trong mục `tools` của `schemas.json`, tên và tham số trùng với hàm. `make check` báo lỗi nếu lệch.
 
-1. Viết hàm trong lớp `Toolbox`:
-
-   ```python
-   async def screenshot(self) -> ToolResult:
-       await self.environment.exec("DISPLAY=:99 import -window root /tmp/screen.png", timeout_sec=self._timeout())
-       return await self.view_image("/tmp/screen.png")
-   ```
-
-2. Thêm vào `self.handlers`: `"screenshot": self.screenshot`.
-3. Thêm vào `SCHEMAS`: `schema("screenshot", "Chụp màn hình ảo.")`.
+Mục `common` là tham số chung của mọi công cụ. `thought` bắt model ghi suy nghĩ trước mỗi bước, hàm không nhận nó.
 
 Công cụ gặp lỗi thì cứ để lỗi nổi lên: `Toolbox.call` đổi lỗi thành chữ và gửi lại cho model.
 
-## Phần đội cần viết tiếp
+## Thêm một loại màn hình
 
-- Bài tệp: đọc PDF scan, Excel. Image nền không có sẵn thư viện Python để đọc Excel.
-- Bài web: đăng nhập bằng cookie trong `/app/.session`, gửi form, tải lại trang để kiểm tra.
-- App màn hình ảo: chụp và bấm bằng `xdotool`, `DISPLAY=:99`.
-- Chromium desktop: chụp và bấm qua `http://gui.local:8000`, token ở `/app/.gui_token`.
-- Chọn model theo từng bước, ví dụ `v-pro` để lập kế hoạch.
+Viết lớp có `screenshot_command()` và `action_command(action)` như `HttpScreen`, `X11Screen`, rồi thêm vào `find_screen`.
 
 ## Lưu ý
 
 - Bài màn hình phải làm qua ảnh chụp, chuột và bàn phím. Đi đường vòng vào dữ liệu phía sau là vi phạm thể lệ.
-- Key của đội có 20 request/phút và 200.000 token/phút, tính chung cả ba model.
+- Vòng 1: key của đội có 20 request/phút và 200.000 token/phút, tính chung cả ba model.
+- Vòng 2: mỗi task có 30 request/phút, 300.000 token/phút và 5 request đồng thời, tính chung cả ba model.
 - Khung chỉ đếm request trong tiến trình của nó. Khi một người chạy batch, người khác hạn chế chạy thử.
 - Không ghi đáp án hay key vào code.
-- Chọn model theo tên, không theo vị trí trong `VNPTAI_MODELS`, vì thứ tự ở vòng 2 có thể đổi.
+- Thứ tự model trong `.env.team` có thể khác vòng 2. Muốn chạy thử giống vòng 2 thì đổi `VNPTAI_MODELS` về đúng thứ tự trên.
