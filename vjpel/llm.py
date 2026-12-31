@@ -5,6 +5,7 @@ import time
 from collections import defaultdict, deque
 from typing import Any
 
+import httpx
 import openai
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion
@@ -86,10 +87,22 @@ class LLM:
                     extra_body=self.config.model_params.get(model.split("/")[-1]),
                     **params,
                 )
+                if not response.choices or response.choices[0].message is None:
+                    raise openai.APIConnectionError(message="empty answer", request=httpx.Request("POST", str(self.client.base_url)))
                 self.answered = True
                 return response
-            except (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError) as error:
-                self.ready_at[model] = time.monotonic() + self.config.model_cooldown
+            except (
+                openai.RateLimitError,
+                openai.APIConnectionError,
+                openai.InternalServerError,
+                openai.NotFoundError,
+                openai.PermissionDeniedError,
+            ) as error:
+                gone = isinstance(error, (openai.NotFoundError, openai.PermissionDeniedError))  # not for this key
+                rest = self.config.model_cooldown
+                self.ready_at[model] = time.monotonic() + (10 * rest if gone else rest)
+                if gone and self.ready_at[self.next_model()] > time.monotonic() + rest:
+                    raise  # the other models are gone as well
                 if self.ready_at[self.next_model()] + 10 > deadline:
                     # A gateway error makes track2 start the task again, which would throw away the work done so far.
                     if self.answered or isinstance(error, openai.APITimeoutError):
